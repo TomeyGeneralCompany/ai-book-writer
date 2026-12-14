@@ -1,100 +1,173 @@
-"""Deterministic Anti-LLM Style Gate & Word-Floor Linter for Beat-Level Book Generation.
+"""Deterministic Anti-LLM Style Gate, Word-Floor Linter & WALT Qwen3 Meta-Preamble Guard.
 
 Runs synchronously in pure Python on EVERY generated beat BEFORE the controller allows
-the beat to commit to the draft. Rejects any chunk that slips in:
-  1. Word count below the configured min_words floor (default 700 words; range 700-1000)
+a pending draft to move from `pending_prose` into committed `prose`. Rejects any chunk
+that slips in:
+  1. Word count below the configured min_words floor (default 750; 700-1000 for beats, 500 for smoke tests)
   2. Em dashes (Unicode U+2014 '—', spaced en-dash ' – ', or ASCII '--' / '---' crutches)
   3. Discipline signposting ('from an economic perspective', 'through the lens of', etc.)
   4. Banned LLM filler openers ('In today's', 'It is worth noting', 'Delving into', etc.)
   5. Bullet or numbered list crutches inside narrative prose sections
   6. Recap / wrap-up endings on any non-final beat ('In conclusion', 'To summarize', etc.)
-  7. Raw <think> tags or assistant preamble ('Sure, here is...', 'Certainly!')
+  7. Raw <think> / ChatML tags or WALT-style Qwen3 meta-preamble / rule-restatement leaks
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 import re
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
+_WORD_RE = re.compile(r"\b[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*\b")
 
-_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*")
+# 1. Em-dash / spaced en-dash / double-hyphen crutch
+_EM_DASH_RE = re.compile(r"—|(?<=\s)–(?=\s)|(?<!-)---?(?!-)")
 
-_EM_DASH_RE = re.compile(r"\u2014|\s\u2013\s|(?<!-)-{2,3}(?!-)")
-
-_BULLET_LINE_RE = re.compile(r"^\s*(?:[-*•●▪▸]\s+|\d+[.)]\s+)", re.MULTILINE)
-
-_META_CHATTER_RE = re.compile(
-    r"(?:<think>|</think>|^\s*(?:sure[,!]|certainly[,!]|of course[,!]|here(?:'s| is)\s+(?:beat|chapter|the\s+next)))",
-    re.IGNORECASE | re.MULTILINE,
+# 2. Discipline signposting clichés
+_DISCIPLINE_SIGNPOST_RE = re.compile(
+    r"\b(?:"
+    r"from\s+(?:a|an)\s+[a-z-]+\s+(?:perspective|standpoint|lens|viewpoint|angle)"
+    r"|through\s+the\s+(?:lens|prism|framework)\s+of"
+    r"|in\s+(?:the\s+)?(?:realm|field|context|domain|sphere)\s+of\s+[a-z-]+"
+    r"|(?:economically|sociologically|psychologically|philosophically|historically|politically)\s+speaking"
+    r"|as\s+(?:we\s+)?(?:discussed|noted|explored|examined|saw)\s+(?:earlier|above|previously)"
+    r"|in\s+this\s+(?:section|chapter|beat|passage),?\s+we\s+(?:will|shall|are\s+going\s+to)"
+    r")\b",
+    re.IGNORECASE,
 )
 
-DISCIPLINE_SIGNPOST_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
-    re.compile(p, re.IGNORECASE)
-    for p in (
-        r"\bfrom\s+(?:an?|the)\s+(?:economic|historical|psychological|sociological|philosophical|political|anthropological|scientific|evolutionary|cultural|cognitive|biological|macroeconomic|institutional)\s+(?:perspective|standpoint|viewpoint|lens|angle|framework)\b",
-        r"\b(?:economically|historically|psychologically|sociologically|philosophically|politically|anthropologically)\s+speaking\b",
-        r"\bthrough\s+the\s+lens\s+of\b",
-        r"\bin\s+the\s+realm\s+of\b",
-        r"\bas\s+an?\s+interdisciplinary\b",
-        r"\bin\s+this\s+(?:chapter|section|beat|essay|segment)\s+we\s+(?:will|shall|explore|examine|discuss|analyze)\b",
-        r"\bas\s+(?:we\s+have\s+seen|discussed\s+(?:above|earlier|previously)|noted\s+(?:above|earlier))\b",
-        r"\blet\s+us\s+now\s+(?:turn\s+to|examine|explore|consider)\b",
-        r"\bmoving\s+forward,\s+we\b",
-    )
+# 3. Banned LLM filler openers (checked at start of text & start of every paragraph)
+_FILLER_OPENER_RE = re.compile(
+    r"^(?:"
+    r"in\s+today['’]s\s+(?:world|society|era|age|landscape|fast-paced)"
+    r"|in\s+an\s+era\s+(?:of|where)"
+    r"|it\s+is\s+(?:worth\s+noting|important\s+to\s+note|crucial\s+to\s+understand|essential\s+to\s+recognize)\s+that"
+    r"|needless\s+to\s+say"
+    r"|delving\s+into|let['’]s\s+delve|to\s+delve\s+into"
+    r"|at\s+its\s+core,|at\s+the\s+end\s+of\s+the\s+day,"
+    r"|furthermore,|moreover,|additionally,|notably,|importantly,|ultimately,|interestingly,"
+    r"|when\s+it\s+comes\s+to\b"
+    r"|the\s+tapestry\s+of\b|a\s+rich\s+tapestry\b"
+    r")",
+    re.IGNORECASE,
 )
 
-BANNED_FILLER_OPENERS: tuple[re.Pattern[str], ...] = tuple(
-    re.compile(p, re.IGNORECASE)
-    for p in (
-        r"^in\s+today['’]s\b",
-        r"^in\s+an\s+era\s+(?:of|where)\b",
-        r"^in\s+a\s+world\s+(?:where|of)\b",
-        r"^it\s+is\s+(?:worth|important|essential|crucial|interesting)\s+(?:noting|to\s+note)\b",
-        r"^it['’]s\s+(?:worth|important|crucial)\s+(?:noting|to\s+note)\b",
-        r"^(?:let['’]s\s+)?delv(?:e|ing)\s+into\b",
-        r"^(?:notably|interestingly|importantly|crucially|ultimately|furthermore|moreover|additionally|indeed|remarkably|significantly),\s",
-        r"^needless\s+to\s+say\b",
-        r"^at\s+its\s+core,\b",
-        r"^when\s+it\s+comes\s+to\b",
-        r"^picture\s+this:",
-        r"^imagine\s+a\s+world\b",
-        r"^throughout\s+(?:human\s+)?history,\b",
-    )
+# 4. Bullet / numbered list crutches inside narrative sections
+_BULLET_LINE_RE = re.compile(r"^\s*(?:[-*•▪◦]|\d+[.)])\s+\S+", re.MULTILINE)
+
+# 5. Recap / wrap-up endings forbidden on ALL non-final beats
+_WRAPUP_ENDING_RE = re.compile(
+    r"\b(?:"
+    r"in\s+conclusion"
+    r"|to\s+conclude"
+    r"|to\s+summarize|in\s+summary|in\s+sum\b"
+    r"|to\s+wrap\s+up|wrapping\s+up"
+    r"|all\s+in\s+all"
+    r"|in\s+the\s+final\s+analysis"
+    r"|looking\s+back\s+on\s+everything"
+    r"|looking\s+ahead,\s+.*?(?:next\s+chapter|future\s+would)"
+    r"|as\s+we\s+have\s+seen\s+(?:throughout|in\s+this)"
+    r"|this\s+(?:chapter|beat|scene|section)\s+(?:has\s+shown|demonstrates|illustrates|highlights)"
+    r"|only\s+time\s+would\s+tell"
+    r"|the\s+stage\s+was\s+(?:now\s+)?set\s+for"
+    r"|a\s+new\s+chapter\s+was\s+(?:about\s+to\s+begin|beginning)"
+    r"|little\s+did\s+(?:he|she|they)\s+know\s+what\s+(?:lay|awaited)\s+ahead"
+    r")\b",
+    re.IGNORECASE,
 )
 
-NONFINAL_WRAPUP_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
-    re.compile(p, re.IGNORECASE)
-    for p in (
-        r"\bin\s+conclusion\b",
-        r"\bto\s+(?:summarize|sum\s+up|conclude|wrap\s+up)\b",
-        r"\bin\s+(?:summary|closing|short|the\s+end)\b",
-        r"\ball\s+in\s+all\b",
-        r"\bas\s+we\s+(?:can\s+see|have\s+seen)\b",
-        r"\b(?:ultimately|clearly|thus|therefore),?\s+(?:this|these|it)\s+(?:shows|demonstrates|proves|illustrates|highlights|underscores)\b",
-        r"\bwith\s+(?:that|all\s+of\s+this)\s+in\s+mind\b",
-        r"\btaking\s+all\s+of\s+this\s+into\s+account\b",
-        r"\bonly\s+time\s+(?:will|would)\s+tell\b",
-        r"\band\s+so\s+(?:begins|began|the\s+journey)\b",
-        r"\blittle\s+did\s+(?:he|she|they)\s+know\b",
-        r"\bthe\s+stage\s+(?:was|is|had\s+been)\s+set\b",
-        r"\blooking\s+ahead\b",
-        r"\bwhat\s+happens\s+next\s+will\b",
-    )
+# 6. Raw reasoning tags & ChatML control tokens (ported from WALT qwen_controller.py)
+_SPECIAL_MODEL_TAG_RE = re.compile(
+    r"</?think\b[^>]*>|<\|/?(?:im_start|im_end|endoftext|think)\|>",
+    re.IGNORECASE,
 )
+_META_TAG_RE = re.compile(
+    r"<think\b|</think>|<\|im_start\|>|<\|im_end\|>|^\s*(?:sure[,!]|certainly[,!]|here\s+is\s+(?:the|your)\s+(?:beat|chapter|draft|essay))",
+    re.IGNORECASE,
+)
+
+# 7. WALT-style Qwen3 chain-of-thought / rule-restatement meta-preamble guard
+_META_PREAMBLE_STARTS = (
+    "okay",
+    "ok,",
+    "ok.",
+    "let's",
+    "let me",
+    "we are writing",
+    "we are given",
+    "the user wants",
+    "the task is",
+    "the paragraph must",
+    "the beat must",
+    "i need to",
+    "i should",
+    "i will",
+    "first,",
+    "to write",
+    "here is",
+    "here's",
+    "sure,",
+    "sure.",
+    "certainly",
+    "draft:",
+    "paragraph:",
+    "beat:",
+)
+
+_META_PREAMBLE_MARKERS = (
+    "the user wants",
+    "the paragraph must",
+    "the beat must",
+    "controller-selected",
+    "from the controller",
+    "aiming for about",
+    "minimum word floor",
+    "anti-llm style gate",
+    "rolling state ledger",
+    "verbatim prose anchor",
+)
+
+
+def strip_reasoning_tags(text: str, *, keep_after_unmatched_close: bool = True) -> str:
+    """Remove paired <think>...</think> blocks, stray </think>/<think> tags, and ChatML tokens."""
+    cleaned = re.sub(r"<think\b[^>]*>.*?</think>", "", str(text or ""), flags=re.DOTALL | re.IGNORECASE)
+    if keep_after_unmatched_close:
+        close_match = re.search(r"</think\b[^>]*>", cleaned, flags=re.IGNORECASE)
+        if close_match:
+            after = cleaned[close_match.end():].strip()
+            if after:
+                cleaned = after
+    cleaned = re.sub(r"<think\b[^>]*>.*", "", cleaned, flags=re.DOTALL | re.IGNORECASE)
+    cleaned = _SPECIAL_MODEL_TAG_RE.sub("", cleaned)
+    return cleaned.strip()
+
+
+def is_meta_preamble(text: str) -> bool:
+    """Detect Qwen3 chain-of-thought or controller rule restatement leaked into output."""
+    body = str(text or "").strip()
+    if not body:
+        return True
+    first_para = body.split("\n\n", 1)[0].strip().lower()
+    if any(first_para.startswith(prefix) for prefix in _META_PREAMBLE_STARTS):
+        return True
+    low = body.lower()
+    if any(marker in low for marker in _META_PREAMBLE_MARKERS):
+        return True
+    return False
 
 
 @dataclass
 class StyleGateRules:
     """Configurable switches for the Deterministic Anti-LLM Style Gate."""
 
-    min_words: int = 700
+    min_words: int = 750
     max_words: int = 1200
     ban_em_dashes: bool = True
     ban_discipline_signposting: bool = True
     ban_filler_openers: bool = True
     ban_narrative_bullets: bool = True
     ban_nonfinal_wrapup: bool = True
+    ban_meta_preamble: bool = True
 
 
 @dataclass
@@ -133,24 +206,34 @@ def count_words(text: str) -> int:
 def lint_beat_prose(
     text: str,
     *,
-    rules: StyleGateRules | None = None,
+    rules: Optional[StyleGateRules] = None,
     is_final_beat: bool = False,
     is_narrative: bool = True,
 ) -> StyleGateResult:
-    """Run all deterministic Anti-LLM Style Gate & Word-Floor checks on a candidate beat."""
+    """Deterministically lint a beat before committing it to the manuscript."""
     cfg = rules or StyleGateRules()
-    body = str(text or "").strip()
+    body = (text or "").strip()
     words = count_words(body)
     violations: List[StyleViolation] = []
 
-    # 0. Raw <think> / assistant preamble leak
-    m_meta = _META_CHATTER_RE.search(body)
+    # 0. Raw <think> / ChatML token leak
+    m_meta = _META_TAG_RE.search(body)
     if m_meta:
         violations.append(
             StyleViolation(
                 code="ASSISTANT_META_LEAK",
-                message="Output contains raw <think> tags or assistant meta-chatter preamble.",
+                message="Output contains raw <think>/ChatML tags or assistant meta-chatter preamble.",
                 snippet=m_meta.group(0)[:80],
+            )
+        )
+
+    # 0b. WALT-style Qwen3 rule-restatement / chain-of-thought preamble guard
+    if cfg.ban_meta_preamble and is_meta_preamble(body):
+        violations.append(
+            StyleViolation(
+                code="QWEN_META_PREAMBLE",
+                message="Output leaks Qwen3 meta-preamble or restates controller instructions instead of writing direct prose.",
+                snippet=body[:90],
             )
         )
 
@@ -173,89 +256,74 @@ def lint_beat_prose(
             violations.append(
                 StyleViolation(
                     code="EM_DASH_BANNED",
-                    message="Em dashes ('—', ' – ', or '--') are banned. Use commas, periods, colons, or parentheses.",
+                    message="Em dashes (—, spaced –, or --) are banned. Rewrite with commas, periods, colons, or parentheses.",
                     snippet=body[start:end].replace("\n", " "),
                 )
             )
 
     # 3. Discipline signposting ban
     if cfg.ban_discipline_signposting:
-        for pat in DISCIPLINE_SIGNPOST_PATTERNS:
-            m_sig = pat.search(body)
-            if m_sig:
+        m_sig = _DISCIPLINE_SIGNPOST_RE.search(body)
+        if m_sig:
+            violations.append(
+                StyleViolation(
+                    code="DISCIPLINE_SIGNPOSTING",
+                    message="Discipline signposting / meta-framing phrase detected; state the concrete point directly.",
+                    snippet=m_sig.group(0)[:80],
+                )
+            )
+
+    # 4. Banned LLM filler openers (checked on every paragraph)
+    if cfg.ban_filler_openers:
+        paragraphs = [p.strip() for p in re.split(r"\n\s*\n+", body) if p.strip()]
+        for para in paragraphs:
+            m_fill = _FILLER_OPENER_RE.search(para)
+            if m_fill:
                 violations.append(
                     StyleViolation(
-                        code="DISCIPLINE_SIGNPOSTING",
-                        message=f"Banned discipline/meta signposting detected: '{m_sig.group(0)}'.",
-                        snippet=m_sig.group(0)[:80],
+                        code="BANNED_FILLER_OPENER",
+                        message=f"Paragraph opens with banned LLM filler '{m_fill.group(0)}'. Start directly in-scene or with a concrete claim.",
+                        snippet=para[:90],
                     )
                 )
-                break
-
-    # 4. Banned filler openers (check opening of every paragraph)
-    if cfg.ban_filler_openers:
-        paragraphs = [p.strip() for p in re.split(r"\n\s*\n", body) if p.strip()]
-        for para in paragraphs:
-            # Ignore pure markdown heading lines
-            if para.startswith("#"):
-                continue
-            for pat in BANNED_FILLER_OPENERS:
-                m_open = pat.search(para)
-                if m_open:
-                    violations.append(
-                        StyleViolation(
-                            code="BANNED_FILLER_OPENER",
-                            message=f"Paragraph opens with banned LLM filler phrase: '{m_open.group(0)}'.",
-                            snippet=para[:90],
-                        )
-                    )
-                    break
-            if any(v.code == "BANNED_FILLER_OPENER" for v in violations):
                 break
 
     # 5. Bullet / numbered list crutches inside narrative sections
     if cfg.ban_narrative_bullets and is_narrative:
-        m_bul = _BULLET_LINE_RE.search(body)
-        if m_bul:
-            line_end = body.find("\n", m_bul.start())
-            snippet = body[m_bul.start() : (line_end if line_end != -1 else m_bul.start() + 80)].strip()
+        bullets = _BULLET_LINE_RE.findall(body)
+        if bullets:
             violations.append(
                 StyleViolation(
                     code="BULLET_CRUTCH_IN_NARRATIVE",
-                    message="Bullet points or numbered lists are banned in narrative prose beats. Write continuous paragraphs.",
-                    snippet=snippet[:80],
+                    message=f"Found {len(bullets)} bullet/numbered list line(s) in a narrative beat. Write continuous prose paragraphs only.",
+                    snippet=bullets[0].strip()[:80],
                 )
             )
 
-    # 6. Strict "no wrap-up" / recap ending ban on ALL non-final beats
+    # 6. Strict NO WRAP-UP / recap ending rule on ALL non-final beats
     if cfg.ban_nonfinal_wrapup and not is_final_beat:
-        paragraphs = [p.strip() for p in re.split(r"\n\s*\n", body) if p.strip()]
-        tail_block = "\n".join(paragraphs[-2:]) if len(paragraphs) >= 2 else body[-600:]
-        for pat in NONFINAL_WRAPUP_PATTERNS:
-            m_wrap = pat.search(tail_block)
-            if m_wrap:
-                violations.append(
-                    StyleViolation(
-                        code="NONFINAL_WRAPUP_ENDING",
-                        message=(
-                            f"Non-final beat ended with banned recap/wrap-up phrase '{m_wrap.group(0)}'. "
-                            "Stay inside the ongoing action/argument and leave momentum open for the next beat."
-                        ),
-                        snippet=m_wrap.group(0)[:80],
-                    )
+        paragraphs = [p.strip() for p in re.split(r"\n\s*\n+", body) if p.strip()]
+        tail_window = "\n".join(paragraphs[-2:]) if paragraphs else body
+        m_wrap = _WRAPUP_ENDING_RE.search(tail_window)
+        if m_wrap:
+            violations.append(
+                StyleViolation(
+                    code="NONFINAL_WRAPUP_ENDING",
+                    message="Non-final beat contains a concluding summary or wrap-up cliché. Maintain forward momentum into the next beat.",
+                    snippet=m_wrap.group(0)[:80],
                 )
-                break
+            )
 
     passed = len(violations) == 0
-    repair_lines = []
+    repair_lines: List[str] = []
     if not passed:
-        repair_lines.append("PREVIOUS DRAFT WAS REJECTED BY THE DETERMINISTIC STYLE GATE. FIX EVERY VIOLATION:")
+        repair_lines.append("PREVIOUS DRAFT WAS REJECTED BY THE DETERMINISTIC REVIEW GATE. FIX EVERY VIOLATION:")
         for v in violations:
             repair_lines.append(f"- [{v.code}] {v.message}")
         repair_lines.append(
-            f"Rewrite the entire beat cleanly with AT LEAST {cfg.min_words} words of continuous prose, "
+            f"Rewrite the entire passage cleanly with AT LEAST {cfg.min_words} words of continuous prose, "
             "zero em dashes, zero bullet lists, zero filler openers, zero discipline signposting, "
-            "and NO concluding summary or wrap-up."
+            "zero meta-preamble, and NO concluding summary or wrap-up."
         )
 
     return StyleGateResult(

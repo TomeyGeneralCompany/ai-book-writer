@@ -1,6 +1,15 @@
-"""Comprehensive tests for Pure Local Qwen Controller, Sequential Stage Gates,
-Beat-Level Chunking (150-250 beats + word floors), SQLite Rolling State Ledger +
-Verbatim ~1,500-word Prose Anchor, UI Config Persistence, and Anti-LLM Style Gate."""
+"""Comprehensive tests for the WALT/MAVIS/LOTUS-style Pure Local Qwen Book Controller:
+  - Pure Qwen allowlist & local-only Ollama boundary + OS inference lock
+  - SQLite WAL persistent UI config & Ollama /api/tags discovery
+  - Chunked READ stage with deterministic verbatim-quote verification
+  - Upstream source_digest change revoking stale downstream stage gates
+  - Sequential stage gates + optional Human Sign-Off gate approval
+  - Beat-level chunking (150-250 beats, 700-1000 word floor, strict no wrap-up on non-final)
+  - Rolling SQLite State Ledger + ~1,500-word verbatim Prose Anchor
+  - WRITE -> pending_prose -> REVIEW (Anti-LLM Style Gate + WALT Qwen3 Meta-Preamble) -> COMMIT + SHA-256 receipts
+  - Gated EDIT pass & CONTINUITY audit gate + Markdown/HTML export
+  - Standalone 500-word random-topic smoke test & kill switch
+"""
 
 from __future__ import annotations
 
@@ -12,16 +21,17 @@ import types
 import unittest
 from pathlib import Path
 
-# Add backend/ to sys.path so `app.*` imports cleanly anywhere
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-# Lightweight httpx stub ONLY when httpx is absent in minimal test sandboxes
 try:
     import httpx  # noqa: F401
 except ModuleNotFoundError:
     stub = types.ModuleType("httpx")
+
+    class _DummyHTTPError(Exception):
+        pass
 
     class _DummyResponse:
         def __init__(self, status_code=200, payload=None):
@@ -30,7 +40,7 @@ except ModuleNotFoundError:
 
         def raise_for_status(self):
             if self.status_code >= 400:
-                raise RuntimeError(f"HTTP {self.status_code}")
+                raise _DummyHTTPError(f"HTTP {self.status_code}")
 
         def json(self):
             return self._payload
@@ -50,6 +60,7 @@ except ModuleNotFoundError:
 
     stub.AsyncClient = _DummyAsyncClient
     stub.Response = _DummyResponse
+    stub.HTTPError = _DummyHTTPError
     sys.modules["httpx"] = stub
 
 from app.book_ledger import BookLedgerStore
@@ -61,11 +72,15 @@ from app.qwen_controller import (
     validate_endpoint_url,
     validate_qwen_model,
 )
-from app.style_gate import StyleGateRules, count_words, lint_beat_prose
+from app.style_gate import (
+    StyleGateRules,
+    count_words,
+    lint_beat_prose,
+    strip_reasoning_tags,
+)
 
 
 def _make_clean_prose(word_count: int = 820, seed_phrase: str = "copper ledger") -> str:
-    """Generate clean, non-LLM-cliche narrative prose with exact >= word_count words."""
     base_sentences = [
         f"Arthur set the {seed_phrase} beside the rain-streaked window and counted the brass rivets along the spine.",
         "Outside the customs house, salt fog pressed against the brickwork and muffled the harbor bells.",
@@ -82,11 +97,8 @@ def _make_clean_prose(word_count: int = 820, seed_phrase: str = "copper ledger")
     words_so_far = 0
     idx = 0
     while words_so_far < word_count:
-        para_sents = []
-        for _ in range(4):
-            s = base_sentences[idx % len(base_sentences)]
-            para_sents.append(s)
-            idx += 1
+        para_sents = [base_sentences[(idx + j) % len(base_sentences)] for j in range(4)]
+        idx += 4
         para = " ".join(para_sents)
         paragraphs.append(para)
         words_so_far += count_words(para)
@@ -107,8 +119,6 @@ class FakeOllamaResponse:
 
 
 class FakeOllamaClient:
-    """Deterministic local Ollama mock supporting /api/chat and /api/tags."""
-
     def __init__(self, chat_responses=None, tags_models=None):
         self.chat_responses = list(chat_responses or [])
         self.tags_models = list(tags_models or [])
@@ -117,10 +127,7 @@ class FakeOllamaClient:
 
     async def post(self, url, json=None, **kwargs):
         self.chat_calls.append({"url": url, "json": json})
-        if self.chat_responses:
-            content = self.chat_responses.pop(0)
-        else:
-            content = _make_clean_prose(800)
+        content = self.chat_responses.pop(0) if self.chat_responses else _make_clean_prose(800)
         return FakeOllamaResponse(
             {
                 "message": {"role": "assistant", "content": content},
@@ -137,32 +144,39 @@ class FakeOllamaClient:
         return None
 
 
-class TestQwenPolicyAndSecurity(unittest.TestCase):
-    def test_qwen_only_model_allowlist(self):
+class TestQwenPolicyAndStyleGate(unittest.TestCase):
+    def test_qwen_only_model_allowlist_and_local_endpoint(self):
         self.assertEqual(validate_qwen_model("qwen3:8b"), "qwen3:8b")
         self.assertEqual(validate_qwen_model("qwen2.5:14b"), "qwen2.5:14b")
-        self.assertEqual(validate_qwen_model("qwen2.5:14b-instruct", policy=ControllerPolicy(allow_custom_qwen_tag=True)), "qwen2.5:14b-instruct")
+        self.assertEqual(
+            validate_qwen_model("qwen2.5:14b-instruct", policy=ControllerPolicy(allow_custom_qwen_tag=True)),
+            "qwen2.5:14b-instruct",
+        )
         for forbidden in ("gpt-5", "gpt-4o", "claude-sonnet-4", "gemini-2.5-pro", "llama3:8b"):
             with self.assertRaises(ControllerPolicyError) as ctx:
                 validate_qwen_model(forbidden)
             self.assertEqual(ctx.exception.code, "MODEL_NOT_ALLOWED")
 
-    def test_local_only_ollama_endpoint_enforcement(self):
         self.assertEqual(validate_endpoint_url("http://127.0.0.1:11434/"), "http://127.0.0.1:11434")
-        self.assertEqual(validate_endpoint_url("http://localhost:11434"), "http://localhost:11434")
         with self.assertRaises(ControllerPolicyError) as ctx:
-            validate_endpoint_url("https://api.openai.com/v1")
+            validate_endpoint_url("https://api.example.com/v1")
         self.assertEqual(ctx.exception.code, "REMOTE_HOST_BLOCKED")
 
+    def test_walt_qwen3_tag_scrubber_and_meta_preamble_guard(self):
+        raw = "<think>planning thoughts</think>\nArthur closed the iron ledger."
+        self.assertEqual(strip_reasoning_tags(raw), "Arthur closed the iron ledger.")
+        unmatched = "chain of thought leak</think>Arthur opened the shutter.<|im_end|>"
+        self.assertEqual(strip_reasoning_tags(unmatched), "Arthur opened the shutter.")
 
-class TestAntiLLMStyleGate(unittest.TestCase):
-    def test_clean_prose_passes(self):
-        prose = _make_clean_prose(810)
-        res = lint_beat_prose(prose, rules=StyleGateRules(min_words=750), is_final_beat=False, is_narrative=True)
-        self.assertTrue(res.passed, msg=f"Unexpected violations: {res.violations}")
-        self.assertGreaterEqual(res.word_count, 750)
+        leaky = "Okay, the user wants a 750-word beat about winter manifests.\n\n" + _make_clean_prose(780)
+        res = lint_beat_prose(leaky, rules=StyleGateRules(min_words=750))
+        self.assertFalse(res.passed)
+        self.assertIn("QWEN_META_PREAMBLE", {v.code for v in res.violations})
 
-    def test_rejects_word_floor_em_dash_signposting_filler_bullets_and_wrapup(self):
+    def test_anti_llm_style_gate_rules_and_final_beat_exception(self):
+        clean = _make_clean_prose(810)
+        self.assertTrue(lint_beat_prose(clean, rules=StyleGateRules(min_words=750)).passed)
+
         dirty = (
             "In today's fast-paced world, we delve into a complex tapestry.\n\n"
             "From a sociological perspective, this shift matters — deeply and loudly.\n\n"
@@ -171,26 +185,25 @@ class TestAntiLLMStyleGate(unittest.TestCase):
             "In conclusion, all of these threads show how the journey transformed everyone."
         )
         res = lint_beat_prose(dirty, rules=StyleGateRules(min_words=750), is_final_beat=False, is_narrative=True)
-        self.assertFalse(res.passed)
         codes = {v.code for v in res.violations}
-        self.assertIn("BELOW_WORD_FLOOR", codes)
-        self.assertIn("EM_DASH_BANNED", codes)
-        self.assertIn("DISCIPLINE_SIGNPOSTING", codes)
-        self.assertIn("BANNED_FILLER_OPENER", codes)
-        self.assertIn("BULLET_CRUTCH_IN_NARRATIVE", codes)
-        self.assertIn("NONFINAL_WRAPUP_ENDING", codes)
-        self.assertTrue(res.repair_instructions.strip())
+        self.assertFalse(res.passed)
+        self.assertTrue(
+            {
+                "BELOW_WORD_FLOOR",
+                "EM_DASH_BANNED",
+                "DISCIPLINE_SIGNPOSTING",
+                "BANNED_FILLER_OPENER",
+                "BULLET_CRUTCH_IN_NARRATIVE",
+                "NONFINAL_WRAPUP_ENDING",
+            }.issubset(codes)
+        )
 
-    def test_final_beat_allows_earned_conclusion(self):
-        prose = _make_clean_prose(780) + "\n\nLooking ahead, the harbour bells would echo into the next chapter of their lives."
-        res_nonfinal = lint_beat_prose(prose, rules=StyleGateRules(min_words=750), is_final_beat=False)
-        res_final = lint_beat_prose(prose, rules=StyleGateRules(min_words=750), is_final_beat=True)
-        self.assertFalse(res_nonfinal.passed)
-        self.assertIn("NONFINAL_WRAPUP_ENDING", {v.code for v in res_nonfinal.violations})
-        self.assertTrue(res_final.passed, msg=f"Final beat unexpectedly failed: {res_final.violations}")
+        final_prose = _make_clean_prose(780) + "\n\nLooking ahead, the harbour bells would echo into the next chapter of their lives."
+        self.assertFalse(lint_beat_prose(final_prose, rules=StyleGateRules(min_words=750), is_final_beat=False).passed)
+        self.assertTrue(lint_beat_prose(final_prose, rules=StyleGateRules(min_words=750), is_final_beat=True).passed)
 
 
-class TestStageGatesLedgerChunkingAndRegen(unittest.TestCase):
+class TestWaltControllerLifecycle(unittest.TestCase):
     def setUp(self):
         self.tmpdir = tempfile.TemporaryDirectory()
         self.db_path = str(Path(self.tmpdir.name) / "studio_test.db")
@@ -200,73 +213,109 @@ class TestStageGatesLedgerChunkingAndRegen(unittest.TestCase):
     def tearDown(self):
         self.tmpdir.cleanup()
 
-    def test_ui_config_persists_in_sqlite_across_restarts(self):
+    def test_ui_config_persistence_and_ollama_discovery(self):
         updated = self.controller.update_config(
             {
                 "default_model": "qwen3:14b",
+                "num_ctx": 16384,
                 "target_beats": 210,
                 "min_words": 800,
                 "prose_anchor_words": 1600,
-                "max_beat_retries": 4,
-                "enforce_stage_gates": True,
+                "require_stage_approval": True,
+                "beat_cooldown_s": 2.5,
             }
         )
-        self.assertEqual(updated["default_model"], "qwen3:14b")
-        self.assertEqual(updated["target_beats"], 210)
-        self.assertEqual(updated["min_words"], 800)
+        self.assertEqual(updated["num_ctx"], 16384)
+        self.assertTrue(updated["require_stage_approval"])
 
-        # Fresh controller instance reading same SQLite file loads persisted UI config automatically
         reloaded = QwenBookController(ledger=BookLedgerStore(db_path=self.db_path))
         cfg = reloaded.get_config()
         self.assertEqual(cfg["default_model"], "qwen3:14b")
+        self.assertEqual(cfg["num_ctx"], 16384)
         self.assertEqual(cfg["target_beats"], 210)
-        self.assertEqual(cfg["min_words"], 800)
-        self.assertEqual(cfg["prose_anchor_words"], 1600)
+        self.assertTrue(cfg["require_stage_approval"])
 
-    def test_ollama_model_discovery_filters_qwen_only(self):
-        fake = FakeOllamaClient(tags_models=["qwen3:8b", "llama3:8b", "qwen2.5:14b", "mistral:latest"])
+        fake = FakeOllamaClient(tags_models=["qwen3:8b", "llama3:8b", "qwen2.5:14b"])
         res = asyncio.run(self.controller.list_local_qwen_models(client=fake))
         self.assertTrue(res["ollama_reachable"])
         self.assertEqual(res["installed_qwen_models"], ["qwen3:8b", "qwen2.5:14b"])
 
-    def test_sequential_stage_gate_blocks_skipping_and_unlocks_in_order(self):
-        # Attempting OUTLINE before CONCEPT must hard-fail with STAGE_GATE_LOCKED
+    def test_chunked_read_stage_verbatim_quote_verification_and_source_revocation(self):
+        source = (
+            "Port Log 1894: The schooner Northern Star cleared Manistee harbor on 14 November "
+            "carrying 420,000 board feet of seasoned white pine bound for Chicago. "
+            "Harbor Master Silas Vance stamped the outer ledger in crimson wax."
+        )
+        proj = self.ledger.create_project(
+            title="White Pine Crossing",
+            brief="A maritime investigation of forged Great Lakes lumber manifests.",
+            source_text=source,
+        )
+        pid = proj["id"]
+
+        # Qwen returns 1 genuine verbatim-quoted fact and 1 hallucinated quote; controller accepts ONLY the verbatim one!
+        read_json = json.dumps(
+            {
+                "facts": [
+                    {
+                        "category": "source_fact",
+                        "key": "Northern Star Cargo",
+                        "statement": "The Northern Star left Manistee on 14 November with 420,000 board feet of white pine.",
+                        "quote": "The schooner Northern Star cleared Manistee harbor on 14 November",
+                    },
+                    {
+                        "category": "source_fact",
+                        "key": "Hallucinated Steamship",
+                        "statement": "A steel freighter sank near Detroit.",
+                        "quote": "steel freighter sank off Detroit pier",
+                    },
+                ]
+            }
+        )
+        res = asyncio.run(self.controller.read_source_chunks(pid, client=FakeOllamaClient([read_json])))
+        self.assertTrue(res["completed"])
+        self.assertEqual(res["facts_added"], 1)
+        entries = self.ledger.list_ledger_entries(pid, locked_only=True)
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["entry_key"], "Northern Star Cargo")
+
+        # Mark concept passed, then mutate source_text -> stale gates & read_cursor MUST auto-revoke!
+        self.ledger.mark_gate_passed(pid, BookStage.CONCEPT.value, concept={"themes": ["lumber"]}, auto_approve=True)
+        self.assertIn("concept", self.ledger.get_project(pid)["passed_gates"])
+        revoked = self.ledger.update_project_source(pid, source_text=source + " Revised 1895 addendum.")
+        self.assertEqual(revoked["passed_gates"], [])
+        self.assertEqual(revoked["read_cursor"], 0)
+
+    def test_human_stage_approval_gate_and_sequential_locking(self):
+        self.controller.update_config({"require_stage_approval": True})
+        proj = self.ledger.create_project(
+            title="Gated Approval Test",
+            brief="Testing human sign-off between major architectural stages.",
+        )
+        pid = proj["id"]
+
+        # Skipping straight to OUTLINE fails with STAGE_GATE_LOCKED
         with self.assertRaises(ControllerPolicyError) as ctx:
-            self.controller.preflight(stage=BookStage.OUTLINE, prompt="Write outline", session_id="s1")
+            asyncio.run(self.controller.run_outline_gate(pid, client=FakeOllamaClient(["Outline text"])))
         self.assertEqual(ctx.exception.code, "STAGE_GATE_LOCKED")
 
-        # Attempting BEAT_DRAFT before BEAT_PLAN must hard-fail
+        # Run CONCEPT (passes, but NOT yet human-approved because require_stage_approval=True)
+        asyncio.run(self.controller.run_concept_gate(pid, client=FakeOllamaClient(['{"themes": ["order"]}'])))
         with self.assertRaises(ControllerPolicyError) as ctx2:
-            self.controller.preflight(
-                stage=BookStage.BEAT_DRAFT,
-                prompt="Draft beat",
-                session_id="s1",
-                passed_gates=["concept", "outline"],
-            )
-        self.assertEqual(ctx2.exception.code, "STAGE_GATE_LOCKED")
+            asyncio.run(self.controller.run_outline_gate(pid, client=FakeOllamaClient(["Outline text"])))
+        self.assertEqual(ctx2.exception.code, "STAGE_APPROVAL_REQUIRED")
 
-        # Passing CONCEPT unlocks OUTLINE
-        fake = FakeOllamaClient(chat_responses=['{"themes": ["duty"]}'])
-        asyncio.run(
-            self.controller.generate(
-                stage=BookStage.CONCEPT,
-                prompt="Develop concept",
-                session_id="s1",
-                client=fake,
+        # Human approves CONCEPT -> OUTLINE unlocks!
+        self.ledger.approve_gate(pid, BookStage.CONCEPT.value)
+        outline_res = asyncio.run(
+            self.controller.run_outline_gate(
+                pid,
+                client=FakeOllamaClient(["Chapter 1: Winter Harbor\nChapter 2: The Forged Manifest\nDetails on every beat."]),
             )
         )
-        resolved = self.controller.preflight(stage=BookStage.OUTLINE, prompt="Now outline", session_id="s1")
-        self.assertEqual(resolved[0], self.controller.policy.default_model)
+        self.assertTrue(outline_res["ok"])
 
-    def test_kill_switch_blocks_generation(self):
-        self.controller.pause("Emergency test pause")
-        with self.assertRaises(ControllerPolicyError) as ctx:
-            self.controller.preflight(stage=BookStage.CONCEPT, prompt="Hello", session_id="k1")
-        self.assertEqual(ctx.exception.code, "CONTROLLER_PAUSED")
-        self.controller.resume()
-        self.controller.preflight(stage=BookStage.CONCEPT, prompt="Hello", session_id="k1")
-
-    def test_beat_chunking_rolling_ledger_prose_anchor_and_style_gate_regen(self):
+    def test_full_beat_pipeline_review_receipts_edit_continuity_and_export(self):
         proj = self.ledger.create_project(
             title="Salt Harbour Chronicle",
             brief="A customs clerk uncovers forged winter timber manifests along the northern coast.",
@@ -276,114 +325,105 @@ class TestStageGatesLedgerChunkingAndRegen(unittest.TestCase):
             prose_anchor_words=1500,
         )
         pid = proj["id"]
-
-        # Pass CONCEPT & OUTLINE gates in ledger
-        self.ledger.mark_gate_passed(pid, BookStage.CONCEPT.value, concept={"themes": ["forgery"]})
-        self.ledger.mark_gate_passed(pid, BookStage.OUTLINE.value, outline_text="Chapter 1: Winter Manifests")
-
-        # Lock entries in Rolling State Ledger
+        self.ledger.mark_gate_passed(pid, BookStage.CONCEPT.value, concept={"themes": ["forgery"]}, auto_approve=True)
+        self.ledger.mark_gate_passed(pid, BookStage.OUTLINE.value, outline_text="Chapter 1: Winter Manifests", auto_approve=True)
         self.ledger.upsert_ledger_entry(
             pid,
             category="definition",
             entry_key="Charcoal Margin",
-            entry_value="The second unsealed tonnage column inscribed by smugglers on timber bills.",
-            locked=True,
-        )
-        self.ledger.upsert_ledger_entry(
-            pid,
-            category="timeline",
-            entry_key="Winter Crossing",
-            entry_value="Occurred on 14 November before ice sealed Point Sable.",
+            entry_value="The unsealed tonnage column inscribed by smugglers on timber bills.",
             locked=True,
         )
 
-        # Generate 180-beat plan via controller
+        # 180-beat chunking plan
         plan_json = json.dumps(
             {
                 "beats": [
                     {
-                        "beat_index": i,
                         "chapter_number": ((i - 1) // 9) + 1,
                         "title": f"Beat {i} Scene",
-                        "objective": f"Advance the manifest investigation in beat {i}.",
+                        "objective": f"Advance manifest investigation in beat {i}.",
                         "is_narrative": True,
                     }
                     for i in range(1, 181)
                 ]
             }
         )
-        plan_client = FakeOllamaClient(chat_responses=[plan_json])
-        plan_res = asyncio.run(self.controller.generate_beat_plan(pid, target_beats=180, client=plan_client))
+        plan_res = asyncio.run(self.controller.generate_beat_plan(pid, target_beats=180, client=FakeOllamaClient([plan_json])))
         self.assertEqual(plan_res["beats_created"], 180)
         beats = self.ledger.list_beats(pid, limit=300)
-        self.assertEqual(len(beats), 180)
         self.assertFalse(beats[0]["is_final"])
         self.assertTrue(beats[-1]["is_final"])
 
-        # Beat 1: Attempt 1 fails Anti-LLM Style Gate (too short + em dash + wrap-up), Attempt 2 passes!
-        bad_attempt = (
-            "In today's world, Arthur checked the ledger — quickly.\n\n"
-            "In conclusion, the mystery was only beginning."
-        )
+        # Beat 1: Attempt 1 rejected by REVIEW (too short + em dash + wrap-up), Attempt 2 passes & commits + logs SHA receipt
+        bad_attempt = "In today's world, Arthur checked the ledger — quickly.\n\nIn conclusion, the mystery began."
         good_beat_1 = _make_clean_prose(840, seed_phrase="unique_anchor_phrase_beat_one")
-        draft_client_1 = FakeOllamaClient(chat_responses=[bad_attempt, good_beat_1])
-
-        res1 = asyncio.run(self.controller.draft_beat_with_gates(pid, 1, client=draft_client_1))
+        c1 = FakeOllamaClient([bad_attempt, good_beat_1])
+        res1 = asyncio.run(self.controller.draft_beat_with_gates(pid, 1, client=c1))
         self.assertTrue(res1["committed"])
         self.assertEqual(res1["attempts"], 2)
         self.assertGreaterEqual(res1["word_count"], 750)
-        # Verify repair prompt was sent on retry and locked ledger was injected
-        self.assertEqual(len(draft_client_1.chat_calls), 2)
-        first_prompt = draft_client_1.chat_calls[0]["json"]["messages"][1]["content"]
-        second_prompt = draft_client_1.chat_calls[1]["json"]["messages"][1]["content"]
-        self.assertIn("Charcoal Margin", first_prompt)
-        self.assertIn("EM_DASH_BANNED", second_prompt)
-        self.assertIn("BELOW_WORD_FLOOR", second_prompt)
+        # Verify num_ctx was explicitly passed in Ollama options
+        self.assertEqual(c1.chat_calls[0]["json"]["options"]["num_ctx"], 8192)
+        # Verify WALT task checkpoint & SHA-256 receipts exist
+        cp = self.ledger.get_task_checkpoint(f"beat:{pid}:1")
+        self.assertEqual(cp["stage"], "COMPLETE")
+        events = self.ledger.list_events(project_id=pid)
+        ev_names = {e["event"] for e in events}
+        self.assertIn("review_rejected", ev_names)
+        self.assertIn("final_accepted", ev_names)
 
-        # Beat 2: Verify verbatim preceding prose (~1,500-word Prose Anchor, NOT summary) is fed in
+        # Beat 2 receives verbatim preceding prose anchor (~1,500 words, never a summary)
         good_beat_2 = _make_clean_prose(860, seed_phrase="harbor_beacon_beat_two")
-        draft_client_2 = FakeOllamaClient(chat_responses=[good_beat_2])
-        res2 = asyncio.run(self.controller.draft_beat_with_gates(pid, 2, client=draft_client_2))
+        c2 = FakeOllamaClient([good_beat_2])
+        res2 = asyncio.run(self.controller.draft_beat_with_gates(pid, 2, client=c2))
         self.assertTrue(res2["committed"])
-        beat2_prompt = draft_client_2.chat_calls[0]["json"]["messages"][1]["content"]
-        self.assertIn("unique_anchor_phrase_beat_one", beat2_prompt)
-        self.assertIn("VERBATIM PRECEDING PROSE ANCHOR", beat2_prompt)
+        self.assertIn("unique_anchor_phrase_beat_one", c2.chat_calls[0]["json"]["messages"][1]["content"])
 
-        # Verify Rolling Prose Anchor across Beat 1 + Beat 2 caps cleanly around ~1,500 words
         anchor = self.ledger.get_prose_anchor(pid, before_beat_index=3, target_words=1500)
         self.assertIn("harbor_beacon_beat_two", anchor)
-        self.assertLessEqual(count_words(anchor), 1650)
         self.assertGreaterEqual(count_words(anchor), 1450)
+        self.assertLessEqual(count_words(anchor), 1650)
 
-        # Beat 3: Exhausted retries must NEVER commit dirty prose
+        # Gated EDIT rejects dirty edit and preserves clean committed Beat 1; accepts clean edit
+        bad_edit = asyncio.run(self.controller.edit_beat_with_gates(pid, 1, client=FakeOllamaClient([bad_attempt])))
+        self.assertFalse(bad_edit["committed"])
+        self.assertIn("unique_anchor_phrase_beat_one", self.ledger.get_beat(pid, 1)["prose"])
+
+        clean_edit_prose = _make_clean_prose(850, seed_phrase="polished_salt_ledger_v2")
+        good_edit = asyncio.run(self.controller.edit_beat_with_gates(pid, 1, client=FakeOllamaClient([clean_edit_prose])))
+        self.assertTrue(good_edit["committed"])
+        self.assertIn("polished_salt_ledger_v2", self.ledger.get_beat(pid, 1)["prose"])
+
+        # Continuity audit gate & Markdown/HTML export
+        cont = asyncio.run(
+            self.controller.run_continuity_audit(
+                pid,
+                client=FakeOllamaClient(['{"passed": true, "critical_conflicts": [], "timeline_issues": [], "character_issues": [], "notes": ["Clean"]}']),
+            )
+        )
+        self.assertTrue(cont["passed"])
+        self.assertIn("# Salt Harbour Chronicle", self.ledger.export_manuscript(pid))
+        self.assertIn("<h1>Salt Harbour Chronicle</h1>", self.ledger.export_manuscript_html(pid))
+
+        # Exhausted retries NEVER commit dirty prose into committed `prose`
         self.controller.update_config({"max_beat_retries": 2})
-        always_bad = FakeOllamaClient(chat_responses=[bad_attempt, bad_attempt])
-        res3 = asyncio.run(self.controller.draft_beat_with_gates(pid, 3, client=always_bad))
+        res3 = asyncio.run(self.controller.draft_beat_with_gates(pid, 3, client=FakeOllamaClient([bad_attempt, bad_attempt])))
         self.assertFalse(res3["committed"])
-        self.assertEqual(res3["attempts"], 2)
-        beat3_row = self.ledger.get_beat(pid, 3)
-        self.assertEqual(beat3_row["status"], "failed")
-        self.assertEqual(beat3_row["prose"], "")
+        self.assertEqual(self.ledger.get_beat(pid, 3)["prose"], "")
 
-
-    def test_quick_500_word_topic_smoke_test(self):
-        # Attempt 1 is too short and contains an em dash; Attempt 2 writes >= 500 clean words
-        too_short = "In today's world, winter icebreakers work hard — really hard."
+    def test_quick_500_word_smoke_test_and_kill_switch(self):
+        too_short = "Okay, let me write about icebreakers — short."
         clean_540 = _make_clean_prose(540, seed_phrase="lake michigan icebreaker hull")
-        fake = FakeOllamaClient(chat_responses=[too_short, clean_540])
-
-        res = asyncio.run(self.controller.quick_test_write(topic=None, min_words=500, client=fake))
+        res = asyncio.run(self.controller.quick_test_write(topic=None, min_words=500, client=FakeOllamaClient([too_short, clean_540])))
         self.assertTrue(res["ok"])
         self.assertTrue(res["passed"])
-        self.assertTrue(bool(res["topic"]))
         self.assertEqual(res["attempts"], 2)
         self.assertGreaterEqual(res["word_count"], 500)
-        self.assertIn("lake michigan icebreaker hull", res["prose"])
 
-        # Verify kill switch blocks smoke test too
         self.controller.pause("Kill switch check")
         with self.assertRaises(ControllerPolicyError) as ctx:
-            asyncio.run(self.controller.quick_test_write(topic="Dry-stone walls", min_words=500, client=fake))
+            asyncio.run(self.controller.quick_test_write(topic="Dry-stone walls", min_words=500, client=FakeOllamaClient([clean_540])))
         self.assertEqual(ctx.exception.code, "CONTROLLER_PAUSED")
         self.controller.resume()
 

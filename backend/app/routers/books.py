@@ -1,18 +1,16 @@
-"""Book Studio REST API: Stage Gates, Beat-Level Chunking (150-250 beats),
-Rolling State Ledger, Verbatim ~1,500-word Prose Anchor & Anti-LLM Style Gate.
-"""
+"""Book Studio REST API: Chunked READ, Sequential Stage Gates, 150-250 Beats,
+Rolling State Ledger, ~1,500-word Prose Anchor, Gated EDIT, CONTINUITY & Autopilot."""
 
 from __future__ import annotations
 
-import json
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, status
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 from ..book_ledger import LEDGER_CATEGORIES, book_ledger
-from ..qwen_controller import BookStage, qwen_controller
+from ..qwen_controller import qwen_controller
 from ..style_gate import count_words, lint_beat_prose
 
 router = APIRouter(prefix="/books", tags=["books"])
@@ -20,19 +18,35 @@ router = APIRouter(prefix="/books", tags=["books"])
 
 class CreateBookRequest(BaseModel):
     title: str = Field(..., min_length=1, max_length=200)
-    brief: str = Field(..., min_length=10, max_length=12000)
+    brief: str = Field(..., min_length=10, max_length=16000)
     style_guide: str = Field(default="", max_length=6000)
     genre: str = Field(default="", max_length=80)
+    source_text: str = Field(default="", max_length=2_000_000)
     target_beats: Optional[int] = Field(default=None, ge=150, le=250)
     min_words: Optional[int] = Field(default=None, ge=700, le=1000)
     target_words: Optional[int] = Field(default=None, ge=700, le=1000)
     prose_anchor_words: Optional[int] = Field(default=None, ge=500, le=3000)
 
 
+class UpdateSourceRequest(BaseModel):
+    source_text: Optional[str] = Field(default=None, max_length=2_000_000)
+    brief: Optional[str] = Field(default=None, max_length=16000)
+    style_guide: Optional[str] = Field(default=None, max_length=6000)
+
+
 class StageRunRequest(BaseModel):
     model: Optional[str] = None
     target_beats: Optional[int] = Field(default=None, ge=150, le=250)
+    max_chunks: Optional[int] = Field(default=None, ge=1, le=64)
     plot_seeds: Optional[List[str]] = None
+
+
+class EditBeatRequest(BaseModel):
+    instructions: str = Field(
+        default="Tighten sentence rhythm and concrete specificity while preserving word count and canon.",
+        max_length=2000,
+    )
+    model: Optional[str] = None
 
 
 class DraftBatchRequest(BaseModel):
@@ -44,6 +58,7 @@ class LedgerEntryRequest(BaseModel):
     category: str = Field(default="definition")
     entry_key: str = Field(..., min_length=1, max_length=160)
     entry_value: str = Field(..., min_length=1, max_length=1200)
+    source_quote: str = Field(default="", max_length=400)
     depends_on: str = Field(default="", max_length=240)
     introduced_at_beat: int = Field(default=0, ge=0, le=500)
     locked: bool = True
@@ -53,7 +68,7 @@ class StyleLintRequest(BaseModel):
     text: str
     is_final_beat: bool = False
     is_narrative: bool = True
-    min_words: Optional[int] = Field(default=None, ge=700, le=1000)
+    min_words: Optional[int] = Field(default=None, ge=200, le=1200)
 
 
 @router.get("")
@@ -69,6 +84,7 @@ async def create_book(req: CreateBookRequest) -> Dict[str, Any]:
         brief=req.brief,
         style_guide=req.style_guide,
         genre=req.genre,
+        source_text=req.source_text,
         target_beats=req.target_beats or cfg["target_beats"],
         min_words=req.min_words or cfg["min_words"],
         target_words=req.target_words or cfg["target_words"],
@@ -84,6 +100,7 @@ async def get_book(project_id: str) -> Dict[str, Any]:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book project not found")
     beats = book_ledger.list_beats(project_id, limit=300)
     ledger = book_ledger.list_ledger_entries(project_id)
+    events = book_ledger.list_events(project_id=project_id, limit=30)
     next_beat = book_ledger.next_pending_beat(project_id)
     anchor_preview = ""
     if next_beat:
@@ -92,68 +109,57 @@ async def get_book(project_id: str) -> Dict[str, Any]:
             before_beat_index=next_beat["beat_index"],
             target_words=proj["prose_anchor_words"],
         )
+    elif beats:
+        anchor_preview = book_ledger.get_prose_anchor(
+            project_id,
+            before_beat_index=beats[-1]["beat_index"] + 1,
+            target_words=proj["prose_anchor_words"],
+        )
     return {
         "ok": True,
         "project": proj,
         "beats": beats,
         "ledger": ledger,
+        "events": events,
         "ledger_categories": list(LEDGER_CATEGORIES),
         "next_pending_beat": next_beat,
         "prose_anchor_preview": anchor_preview,
         "prose_anchor_word_count": count_words(anchor_preview),
+        "autopilot": qwen_controller.autopilot_status(project_id),
     }
+
+
+@router.post("/{project_id}/source")
+async def update_book_source(project_id: str, req: UpdateSourceRequest) -> Dict[str, Any]:
+    proj = book_ledger.update_project_source(
+        project_id,
+        source_text=req.source_text,
+        brief=req.brief,
+        style_guide=req.style_guide,
+    )
+    return {"ok": True, "project": proj}
+
+
+@router.post("/{project_id}/stage/read")
+async def run_read_stage(project_id: str, req: StageRunRequest | None = None) -> Dict[str, Any]:
+    body = req or StageRunRequest()
+    return await qwen_controller.read_source_chunks(
+        project_id, max_chunks=body.max_chunks, model=body.model
+    )
 
 
 @router.post("/{project_id}/stage/concept")
 async def run_concept_stage(project_id: str, req: StageRunRequest | None = None) -> Dict[str, Any]:
-    proj = book_ledger.get_project(project_id)
-    if not proj:
-        raise HTTPException(status_code=404, detail="Book project not found")
     body = req or StageRunRequest()
-    prompt = (
-        f"Book Title: {proj['title']}\nBrief: {proj['brief']}\n"
-        f"Genre: {proj.get('genre') or 'General'}\n"
-        f"Plot seeds: {body.plot_seeds or 'None'}\n"
-        "Return valid JSON with keys: themes, conflict, character_arcs, hooks."
+    return await qwen_controller.run_concept_gate(
+        project_id, plot_seeds=body.plot_seeds, model=body.model
     )
-    res = await qwen_controller.generate(
-        stage=BookStage.CONCEPT,
-        prompt=prompt,
-        model=body.model,
-        session_id=project_id,
-        passed_gates=proj["passed_gates"],
-    )
-    try:
-        parsed = json.loads(res["content"])
-        concept = parsed if isinstance(parsed, dict) else {"raw": res["content"]}
-    except (json.JSONDecodeError, ValueError):
-        concept = {"raw": res["content"]}
-    updated = book_ledger.mark_gate_passed(project_id, BookStage.CONCEPT.value, concept=concept)
-    return {"ok": True, "stage": BookStage.CONCEPT.value, "concept": concept, "project": updated}
 
 
 @router.post("/{project_id}/stage/outline")
 async def run_outline_stage(project_id: str, req: StageRunRequest | None = None) -> Dict[str, Any]:
-    proj = book_ledger.get_project(project_id)
-    if not proj:
-        raise HTTPException(status_code=404, detail="Book project not found")
     body = req or StageRunRequest()
-    prompt = (
-        f"Create a deep chapter-by-chapter structural outline for '{proj['title']}'.\n"
-        f"Brief: {proj['brief']}\n"
-        f"Concepts: {json.dumps(proj.get('concept') or {}, default=str)}\n"
-        f"Style Guide: {proj.get('style_guide') or 'Grounded, human-cadenced prose.'}\n"
-        f"This book will be expanded into {proj['target_beats']} granular beats (700-1000 words each)."
-    )
-    res = await qwen_controller.generate(
-        stage=BookStage.OUTLINE,
-        prompt=prompt,
-        model=body.model,
-        session_id=project_id,
-        passed_gates=proj["passed_gates"],
-    )
-    updated = book_ledger.mark_gate_passed(project_id, BookStage.OUTLINE.value, outline_text=res["content"])
-    return {"ok": True, "stage": BookStage.OUTLINE.value, "outline": res["content"], "project": updated}
+    return await qwen_controller.run_outline_gate(project_id, model=body.model)
 
 
 @router.post("/{project_id}/stage/beat-plan")
@@ -164,10 +170,24 @@ async def run_beat_plan_stage(project_id: str, req: StageRunRequest | None = Non
     )
 
 
+@router.post("/{project_id}/stage/{stage_name}/approve")
+async def approve_stage_gate(project_id: str, stage_name: str) -> Dict[str, Any]:
+    proj = book_ledger.approve_gate(project_id, stage_name)
+    return {"ok": True, "project": proj}
+
+
 @router.post("/{project_id}/beats/{beat_index}/draft")
 async def draft_single_beat(project_id: str, beat_index: int, req: StageRunRequest | None = None) -> Dict[str, Any]:
     body = req or StageRunRequest()
     return await qwen_controller.draft_beat_with_gates(project_id, beat_index, model=body.model)
+
+
+@router.post("/{project_id}/beats/{beat_index}/edit")
+async def edit_single_beat(project_id: str, beat_index: int, req: EditBeatRequest | None = None) -> Dict[str, Any]:
+    body = req or EditBeatRequest()
+    return await qwen_controller.edit_beat_with_gates(
+        project_id, beat_index, instructions=body.instructions, model=body.model
+    )
 
 
 @router.post("/{project_id}/beats/draft-next")
@@ -185,6 +205,28 @@ async def draft_next_beats(project_id: str, req: DraftBatchRequest | None = None
     return {"ok": all(r.get("committed") for r in results) if results else True, "drafted": results}
 
 
+@router.post("/{project_id}/continuity")
+async def run_continuity(project_id: str, req: StageRunRequest | None = None) -> Dict[str, Any]:
+    body = req or StageRunRequest()
+    return await qwen_controller.run_continuity_audit(project_id, model=body.model)
+
+
+@router.get("/{project_id}/autopilot")
+async def get_autopilot(project_id: str) -> Dict[str, Any]:
+    return {"ok": True, "autopilot": qwen_controller.autopilot_status(project_id)}
+
+
+@router.post("/{project_id}/autopilot/start")
+async def start_autopilot(project_id: str, req: StageRunRequest | None = None) -> Dict[str, Any]:
+    body = req or StageRunRequest()
+    return {"ok": True, "autopilot": qwen_controller.start_autopilot(project_id, model=body.model)}
+
+
+@router.post("/{project_id}/autopilot/stop")
+async def stop_autopilot(project_id: str) -> Dict[str, Any]:
+    return {"ok": True, "autopilot": qwen_controller.stop_autopilot(project_id)}
+
+
 @router.get("/{project_id}/ledger")
 async def list_ledger(project_id: str) -> Dict[str, Any]:
     return {"ok": True, "entries": book_ledger.list_ledger_entries(project_id)}
@@ -197,6 +239,7 @@ async def add_ledger_entry(project_id: str, req: LedgerEntryRequest) -> Dict[str
         category=req.category,
         entry_key=req.entry_key,
         entry_value=req.entry_value,
+        source_quote=req.source_quote,
         depends_on=req.depends_on,
         introduced_at_beat=req.introduced_at_beat,
         locked=req.locked,
@@ -206,15 +249,15 @@ async def add_ledger_entry(project_id: str, req: LedgerEntryRequest) -> Dict[str
 
 @router.delete("/{project_id}/ledger/{entry_id}")
 async def remove_ledger_entry(project_id: str, entry_id: str) -> Dict[str, Any]:
-    deleted = book_ledger.delete_ledger_entry(project_id, entry_id)
-    return {"ok": deleted}
+    return {"ok": book_ledger.delete_ledger_entry(project_id, entry_id)}
 
 
 @router.post("/{project_id}/style-lint")
 async def test_style_lint(project_id: str, req: StyleLintRequest) -> Dict[str, Any]:
     proj = book_ledger.get_project(project_id)
     mw = req.min_words or (proj["min_words"] if proj else qwen_controller.policy.min_words)
-    rules = qwen_controller.policy.style_rules(min_words_override=mw)
+    rules = qwen_controller.policy.style_rules()
+    rules.min_words = mw
     res = lint_beat_prose(
         req.text,
         rules=rules,
@@ -230,3 +273,11 @@ async def export_book_markdown(project_id: str) -> PlainTextResponse:
     if not md:
         raise HTTPException(status_code=404, detail="Book project not found")
     return PlainTextResponse(md, media_type="text/markdown; charset=utf-8")
+
+
+@router.get("/{project_id}/export.html")
+async def export_book_html(project_id: str) -> HTMLResponse:
+    doc = book_ledger.export_manuscript_html(project_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Book project not found")
+    return HTMLResponse(doc)

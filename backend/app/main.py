@@ -1,373 +1,62 @@
-"""Main FastAPI application for book.ai"""
+"""Qwen Book Studio — Standalone Pure-Local FastAPI Application (Zero Cloud/SaaS Bloat)."""
 
-import json
-import os
-import time
-import uuid
-from contextlib import asynccontextmanager
-from typing import Callable
+from __future__ import annotations
 
-from fastapi import FastAPI, Request, Response, status
-from fastapi.exceptions import RequestValidationError
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import JSONResponse
-from starlette.exceptions import HTTPException as StarletteHTTPException
+from fastapi import FastAPI, Request, status
+from fastapi.responses import JSONResponse, RedirectResponse
 
-from .cache import cache
-from .db import close_db, init_db
-from .errors import ErrorCode, api_error
-from .logging import clear_request_context, parse_trace_context, set_request_context, setup_logging
-from .metrics import MetricsTracker, metrics_router
-from .qwen_controller import ControllerPolicyError, qwen_controller
-from .routers import auth, books, controller, outline, studio_ui, usage
-from .security import create_access_token
+from .qwen_controller import ControllerPolicyError, QwenBackendError
+from .routers import books, controller, studio_ui
 
-# Configure structured logging early
-logger = setup_logging()
-
-# Local Qwen deterministic controller (zero external cloud LLM SDKs)
-
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    """Manage application lifecycle"""
-    # Startup
-    logger.info("Starting book.ai backend...")
-
-    # Local-first SQLite ledger + Qwen controller are loaded automatically on boot.
-    # Optional Postgres/Redis are connected best-effort without blocking local studio startup.
-    try:
-        await init_db()
-    except Exception as exc:
-        logger.warning(f"Optional Postgres skipped (SQLite Book Studio active): {exc}")
-    try:
-        await cache.connect()
-    except Exception as exc:
-        logger.warning(f"Optional Redis skipped (local mode active): {exc}")
-    logger.info("Local Qwen Book Studio controller ready (model=%s)", qwen_controller.policy.default_model)
-
-    yield
-
-    # Shutdown
-    logger.info("Shutting down book.ai backend...")
-    try:
-        await cache.disconnect()
-    except Exception:
-        pass
-    try:
-        await close_db()
-    except Exception:
-        pass
-    logger.info("Cleanup complete")
-
-
-# Create FastAPI app
 app = FastAPI(
-    title="book.ai",
-    description="AI-powered book writing system",
-    version="0.1.0",
-    lifespan=lifespan,
-    docs_url="/docs",
-    redoc_url="/redoc",
+    title="Qwen Book Studio",
+    description=(
+        "100% local Qwen book writing studio built on a WALT/MAVIS/LOTUS-style controller: "
+        "SQLite WAL state & receipts, chunked READ stage, sequential stage gates, 150-250 beat chunking "
+        "with word floors, Rolling State Ledger + ~1,500-word verbatim Prose Anchor, "
+        "Deterministic Anti-LLM Style Gate, and unattended crash-safe autopilot."
+    ),
+    version="1.0.0",
 )
-
-# Add CORS middleware
-# When credentials are included, we must specify exact origins (not wildcards)
-default_origins = "https://book.ai,https://api.book.ai,http://localhost:3000"
-cors_origins = os.getenv("CORS_ORIGINS", default_origins).split(",")
-# Remove any whitespace from origins
-cors_origins = [origin.strip() for origin in cors_origins]
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=cors_origins,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-    expose_headers=["X-Total-Count", "X-Request-ID"],
-)
-
-# Request ID handled by our logging middleware below
-
-# Add compression middleware for better performance
-app.add_middleware(GZipMiddleware, minimum_size=1000)
-
-
-# Exception handlers
-@app.exception_handler(RequestValidationError)
-async def validation_exception_handler(request: Request, exc: RequestValidationError):
-    """Handle validation errors"""
-    MetricsTracker.track_api_request(
-        method=request.method, endpoint=request.url.path, status_code=422
-    )
-    response = api_error(
-        ErrorCode.VALIDATION_ERROR.value,
-        "Invalid request.",
-        hint="Check request body against schema.",
-        details={"errors": exc.errors()},
-        status=status.HTTP_422_UNPROCESSABLE_ENTITY,
-    )
-    body = json.loads(response.body)
-    logger.error(
-        "validation error",
-        exc_info=True,
-        extra={
-            "error_id": body["error_id"],
-            "request_id": body["request_id"],
-            "error_code": body["error_code"],
-            "path": request.url.path,
-            "method": request.method,
-            "status": status.HTTP_422_UNPROCESSABLE_ENTITY,
-        },
-    )
-    return response
-
-
-@app.exception_handler(StarletteHTTPException)
-async def http_exception_handler(request: Request, exc: StarletteHTTPException):
-    """Handle HTTP exceptions"""
-    MetricsTracker.track_api_request(
-        method=request.method, endpoint=request.url.path, status_code=exc.status_code
-    )
-    code_map = {
-        status.HTTP_401_UNAUTHORIZED: ErrorCode.UNAUTHORIZED.value,
-        status.HTTP_403_FORBIDDEN: ErrorCode.FORBIDDEN.value,
-        status.HTTP_404_NOT_FOUND: ErrorCode.NOT_FOUND.value,
-        status.HTTP_405_METHOD_NOT_ALLOWED: ErrorCode.METHOD_NOT_ALLOWED.value,
-    }
-    error_code = code_map.get(exc.status_code, ErrorCode.HTTP_ERROR.value)
-    response = api_error(
-        error_code,
-        str(exc.detail),
-        status=exc.status_code,
-    )
-    body = json.loads(response.body)
-    logger.error(
-        "http error",
-        exc_info=True,
-        extra={
-            "error_id": body["error_id"],
-            "request_id": body["request_id"],
-            "error_code": body["error_code"],
-            "path": request.url.path,
-            "method": request.method,
-            "status": exc.status_code,
-        },
-    )
-    return response
 
 
 @app.exception_handler(ControllerPolicyError)
-async def controller_policy_exception_handler(request: Request, exc: ControllerPolicyError):
-    """Handle Qwen deterministic controller policy blocks cleanly."""
-    MetricsTracker.track_api_request(
-        method=request.method, endpoint=request.url.path, status_code=status.HTTP_403_FORBIDDEN
-    )
-    return api_error(
-        exc.code,
-        str(exc),
-        hint="Check /api/v1/controller/status for active Qwen model, stage, rate, and pause limits.",
-        status=status.HTTP_403_FORBIDDEN,
-    )
-
-
-@app.exception_handler(Exception)
-async def unhandled_exception_handler(request: Request, exc: Exception):
-    """Catch-all handler for unexpected errors"""
-    MetricsTracker.track_api_request(
-        method=request.method, endpoint=request.url.path, status_code=500
-    )
-    response = api_error(
-        ErrorCode.INTERNAL_ERROR.value,
-        "An internal error occurred.",
-        hint="Please try again later.",
-        status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-    )
-    body = json.loads(response.body)
-    logger.exception(
-        "unhandled error",
-        extra={
-            "error_id": body["error_id"],
-            "request_id": body["request_id"],
-            "error_code": body["error_code"],
-            "path": request.url.path,
-            "method": request.method,
-            "status": status.HTTP_500_INTERNAL_SERVER_ERROR,
-        },
-    )
-    return response
-
-
-# Request logging middleware
-@app.middleware("http")
-async def log_requests(request: Request, call_next: Callable) -> Response:
-    """Log all HTTP requests with GCP-compatible structured logging and track metrics."""
-    # Start timer
-    start_time = time.time()
-    perf_start = time.perf_counter()
-
-    # Extract or generate request ID
-    request_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
-
-    # Extract trace context if present
-    trace_header = request.headers.get("X-Cloud-Trace-Context")
-    trace_id = None
-    span_id = None
-    if trace_header:
-        trace_id, span_id = parse_trace_context(trace_header)
-
-    # Get request details
-    method = request.method
-    url = str(request.url)
-    user_agent = request.headers.get("User-Agent", "")
-    referer = request.headers.get("Referer", "")
-
-    # Get client IP (considering proxy headers)
-    forwarded_for = request.headers.get("X-Forwarded-For")
-    if forwarded_for:
-        remote_ip = forwarded_for.split(",")[0].strip()
-    else:
-        remote_ip = request.client.host if request.client else ""
-
-    # Set context for this request
-    set_request_context(
-        request_id=request_id,
-        trace_id=trace_id,
-        span_id=span_id,
+async def handle_controller_policy_error(_request: Request, exc: ControllerPolicyError) -> JSONResponse:
+    code_to_status = {
+        "CONTROLLER_PAUSED": status.HTTP_503_SERVICE_UNAVAILABLE,
+        "RATE_LIMITED": status.HTTP_429_TOO_MANY_REQUESTS,
+        "STAGE_GATE_LOCKED": status.HTTP_409_CONFLICT,
+        "STAGE_APPROVAL_REQUIRED": status.HTTP_409_CONFLICT,
+        "PROJECT_NOT_FOUND": status.HTTP_404_NOT_FOUND,
+        "BEAT_NOT_FOUND": status.HTTP_404_NOT_FOUND,
+        "MODEL_NOT_ALLOWED": status.HTTP_400_BAD_REQUEST,
+        "REMOTE_HOST_BLOCKED": status.HTTP_403_FORBIDDEN,
+    }
+    http_status = code_to_status.get(exc.code, status.HTTP_400_BAD_REQUEST)
+    return JSONResponse(
+        status_code=http_status,
+        content={"ok": False, "code": exc.code, "detail": str(exc)},
     )
 
-    # Store request ID in request state for other middleware
-    request.state.request_id = request_id
 
-    try:
-        # Process the request
-        response = await call_next(request)
-
-        # Calculate latency
-        latency = time.time() - start_time
-        process_time = time.perf_counter() - perf_start
-
-        # Determine severity based on status code
-        if response.status_code >= 500:
-            severity = "ERROR"
-        elif response.status_code >= 400:
-            severity = "WARNING"
-        else:
-            severity = "INFO"
-
-        # Build HTTP request info for logging
-        http_request_info = {
-            "requestMethod": method,
-            "requestUrl": url,
-            "status": response.status_code,
-            "userAgent": user_agent,
-            "remoteIp": remote_ip,
-            "referer": referer,
-            "latency": f"{latency:.3f}s",
-        }
-
-        # Update context with HTTP request info
-        set_request_context(http_request=http_request_info)
-
-        # Log the request
-        if severity == "ERROR":
-            logger.error("request completed", extra={"http_status": response.status_code})
-        elif severity == "WARNING":
-            logger.warning("request completed", extra={"http_status": response.status_code})
-        else:
-            logger.info("request completed", extra={"http_status": response.status_code})
-
-        # Add request ID and process time to response headers
-        response.headers["X-Request-ID"] = request_id
-        response.headers["X-Process-Time"] = str(process_time)
-
-        # Track metrics for successful requests
-        if response.status_code < 400:
-            MetricsTracker.track_api_request(
-                method=request.method, endpoint=request.url.path, status_code=response.status_code
-            )
-
-        return response  # type: ignore[no-any-return]
-
-    finally:
-        # Clear context after request
-        clear_request_context()
+@app.exception_handler(QwenBackendError)
+async def handle_qwen_backend_error(_request: Request, exc: QwenBackendError) -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_502_BAD_GATEWAY,
+        content={"ok": False, "code": "OLLAMA_UNAVAILABLE", "detail": str(exc)},
+    )
 
 
-# Health check endpoints
 @app.get("/healthz", tags=["health"])
 async def health_check():
-    """Basic health check"""
-    ctrl = qwen_controller.status()
-    return {
-        "status": "healthy",
-        "service": "book.ai-qwen",
-        "provider": ctrl["provider"],
-        "default_model": ctrl["default_model"],
-        "controller_paused": ctrl["paused"],
-    }
+    return {"status": "healthy", "provider": "local_qwen_ollama"}
 
 
-@app.get("/readyz", tags=["health"])
-async def readiness_check():
-    """Readiness check - verify dependencies"""
-    try:
-        # Check Redis
-        await cache.redis.ping()
-        return {"status": "ready", "redis": "connected"}
-    except Exception as e:
-        logger.error(f"Readiness check failed: {e}")
-        return JSONResponse(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            content={"status": "not ready", "error": str(e)},
-        )
+@app.get("/", include_in_schema=False)
+async def root_redirect():
+    return RedirectResponse(url="/studio")
 
 
-@app.get("/livez", tags=["health"])
-async def liveness_check():
-    """Liveness check"""
-    return {"status": "alive"}
-
-
-# Demo endpoint to generate JWT token (for development)
-@app.post("/auth/demo-token", tags=["auth"])
-async def get_demo_token():
-    """Get a demo JWT token for testing"""
-    token_data = {
-        "user_id": "demo-user",
-        "project_id": "00000000-0000-0000-0000-000000000000",
-        "role": "author",
-    }
-    access_token = create_access_token(token_data)
-    return {"access_token": access_token, "token_type": "bearer", "expires_in": 3600}
-
-
-# Include routers
-app.include_router(auth.router, prefix="/auth", tags=["auth"])
-app.include_router(metrics_router, prefix="/api", tags=["metrics"])
-app.include_router(outline.router, prefix="/api/v1", tags=["outline"])
-app.include_router(usage.router, prefix="/api/v1", tags=["usage"])
 app.include_router(controller.router, prefix="/api/v1", tags=["controller"])
 app.include_router(books.router, prefix="/api/v1", tags=["books"])
 app.include_router(studio_ui.router, tags=["studio"])
-
-
-# Root endpoint
-@app.get("/")
-async def root():
-    """Root endpoint with API & built-in Qwen Studio UI links"""
-    return {
-        "name": "Qwen Book Studio",
-        "version": "0.2.0",
-        "description": "100% local Qwen book writing system with sequential stage gates, 150-250 beat chunking, SQLite rolling ledger, verbatim prose anchor, and anti-LLM style gate",
-        "studio_ui": "/studio",
-        "controller": "/api/v1/controller/status",
-        "books": "/api/v1/books",
-        "docs": "/docs",
-        "health": "/healthz",
-        "metrics": "/api/metrics",
-    }
-
-
-# Middleware for request tracking
