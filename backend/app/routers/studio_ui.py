@@ -186,6 +186,19 @@ STUDIO_HTML = """<!doctype html>
         </table>
       </div>
     </div>
+    <div class="card">
+      <h2>5. Quick 500-Word Topic Smoke Test (Local Qwen + Style Gate)</h2>
+      <div class="row">
+        <div style="flex:3"><label>Topic (leave blank for random)</label><input id="qt-topic" placeholder="Click Random Topic or type any subject..."></div>
+        <div style="flex:1"><label>Min Words</label><input id="qt-words" type="number" min="200" max="1200" value="500"></div>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button class="secondary" onclick="pickRandomTopic()">Pick Random Topic</button>
+        <button onclick="runQuickTest()">Run 500-Word Qwen Test</button>
+      </div>
+      <div id="qt-status" style="font-size:12px;color:var(--muted);margin-top:6px"></div>
+      <div id="qt-out" class="log" style="max-height:220px;margin-top:6px;white-space:pre-wrap">Run a quick 500-word test anytime to verify local Qwen + Anti-LLM Style Gate end-to-end.</div>
+    </div>
   </section>
 </main>
 
@@ -477,6 +490,39 @@ function esc(s) {
   return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 
+const QT_TOPICS = [
+  "How winter icebreakers keep Great Lakes shipping lanes open through February",
+  "How nineteenth-century Fresnel lenses kept lighthouse beams visible through coastal fog",
+  "The craft of building dry-stone farm walls that stand for a century without mortar",
+  "How small-town grain elevators shaped branch railroads across the upper Midwest",
+  "Why split white-cedar roof shingles outlast pine in wet northern lakeshore climates",
+  "How hand-forged cast-iron skillets build a polymer patina over decades of heat",
+  "How logging river drives moved white pine down Michigan rivers during the spring thaw"
+];
+function pickRandomTopic() {
+  const el = document.getElementById('qt-topic');
+  el.value = QT_TOPICS[Math.floor(Math.random() * QT_TOPICS.length)];
+}
+async function runQuickTest() {
+  const st = document.getElementById('qt-status');
+  const out = document.getElementById('qt-out');
+  const topic = document.getElementById('qt-topic').value.trim();
+  const minWords = Number(document.getElementById('qt-words').value || 500);
+  st.textContent = `Running local Qwen smoke test (min ${minWords} words + Anti-LLM Style Gate)...`;
+  try {
+    const r = await api('/api/v1/controller/quick-test', {
+      method: 'POST',
+      body: JSON.stringify({ topic: topic || null, min_words: minWords }),
+    });
+    if (r.topic) document.getElementById('qt-topic').value = r.topic;
+    st.textContent = r.passed
+      ? `PASSED Style Gate — ${r.word_count} words in ${r.attempts} attempt(s) via ${r.model}`
+      : `REJECTED after ${r.attempts} attempt(s): ${r.error || 'Style Gate violation'}`;
+    out.textContent = r.prose || '(empty response)';
+  } catch (e) {
+    st.textContent = `Blocked/Error: ${e.message}`;
+  }
+}
 loadStatusAndConfig().then(loadProjects);
 </script>
 </body>

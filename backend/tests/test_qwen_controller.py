@@ -366,5 +366,27 @@ class TestStageGatesLedgerChunkingAndRegen(unittest.TestCase):
         self.assertEqual(beat3_row["prose"], "")
 
 
+    def test_quick_500_word_topic_smoke_test(self):
+        # Attempt 1 is too short and contains an em dash; Attempt 2 writes >= 500 clean words
+        too_short = "In today's world, winter icebreakers work hard — really hard."
+        clean_540 = _make_clean_prose(540, seed_phrase="lake michigan icebreaker hull")
+        fake = FakeOllamaClient(chat_responses=[too_short, clean_540])
+
+        res = asyncio.run(self.controller.quick_test_write(topic=None, min_words=500, client=fake))
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["passed"])
+        self.assertTrue(bool(res["topic"]))
+        self.assertEqual(res["attempts"], 2)
+        self.assertGreaterEqual(res["word_count"], 500)
+        self.assertIn("lake michigan icebreaker hull", res["prose"])
+
+        # Verify kill switch blocks smoke test too
+        self.controller.pause("Kill switch check")
+        with self.assertRaises(ControllerPolicyError) as ctx:
+            asyncio.run(self.controller.quick_test_write(topic="Dry-stone walls", min_words=500, client=fake))
+        self.assertEqual(ctx.exception.code, "CONTROLLER_PAUSED")
+        self.controller.resume()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -29,6 +29,7 @@ from enum import Enum
 import ipaddress
 import json
 import os
+import random
 import re
 import socket
 import time
@@ -78,6 +79,7 @@ class BookStage(str, Enum):
     BEAT_DRAFT = "beat_draft"
     EDIT = "edit"
     CONTINUITY = "continuity"
+    QUICK_TEST = "quick_test"
 
 
 STAGE_ORDER: Tuple[BookStage, ...] = (
@@ -96,6 +98,7 @@ STAGE_PREREQUISITES: Dict[BookStage, Tuple[BookStage, ...]] = {
     BookStage.BEAT_DRAFT: (BookStage.BEAT_PLAN,),
     BookStage.EDIT: (BookStage.BEAT_DRAFT,),
     BookStage.CONTINUITY: (BookStage.BEAT_DRAFT,),
+    BookStage.QUICK_TEST: (),
 }
 
 
@@ -193,7 +196,30 @@ STAGE_SPECS: Dict[BookStage, StageSpec] = {
             "character_issues, confidence_score."
         ),
     ),
+    BookStage.QUICK_TEST: StageSpec(
+        stage=BookStage.QUICK_TEST,
+        max_tokens=1600,
+        temperature=0.65,
+        max_prompt_chars=12_000,
+        require_json=False,
+        system_contract=(
+            "You are operating inside a deterministic Book Writer controller at stage QUICK_TEST. "
+            "Write clear, grounded, continuous prose directly on the given topic meeting the exact word floor. "
+            "NEVER use em dashes, bullet lists, discipline signposting, AI filler openers, or assistant preamble."
+        ),
+    ),
 }
+
+QUICK_TEST_TOPICS: Tuple[str, ...] = (
+    "How winter icebreakers keep Great Lakes shipping lanes open through February",
+    "How nineteenth-century Fresnel lenses kept lighthouse beams visible through coastal fog",
+    "The craft of building dry-stone farm walls that stand for a century without mortar",
+    "How small-town grain elevators shaped branch railroads across the upper Midwest",
+    "Why split white-cedar roof shingles outlast pine in wet northern lakeshore climates",
+    "How hand-forged cast-iron skillets build a polymer patina over decades of heat",
+    "How logging river drives moved white pine down Michigan rivers during the spring thaw",
+    "Why traditional hand-cut mortise and tenon timber frames stay tight without metal bolts",
+)
 
 
 @dataclass
@@ -224,7 +250,7 @@ class ControllerPolicy:
     ban_filler_openers: bool = True
     ban_narrative_bullets: bool = True
     ban_nonfinal_wrapup: bool = True
-    allowed_stages: Tuple[BookStage, ...] = STAGE_ORDER
+    allowed_stages: Tuple[BookStage, ...] = (*STAGE_ORDER, BookStage.QUICK_TEST)
 
     @classmethod
     def from_dict(cls, cfg: Dict[str, Any]) -> "ControllerPolicy":
@@ -1154,6 +1180,115 @@ class QwenBookController:
             "attempt_history": history,
             "error": (
                 f"Beat {beat_index} rejected by Deterministic Anti-LLM Style Gate after {max_retries} attempt(s): "
+                + ", ".join(v["code"] for v in failed_report.get("violations", []))
+            ),
+        }
+
+
+    async def quick_test_write(
+        self,
+        *,
+        topic: Optional[str] = None,
+        min_words: int = 500,
+        model: Optional[str] = None,
+        client: Optional[httpx.AsyncClient] = None,
+    ) -> Dict[str, Any]:
+        """Standalone ~500-word topic smoke test gated by the local Qwen controller & Anti-LLM Style Gate."""
+        chosen_topic = (topic or "").strip() or random.choice(QUICK_TEST_TOPICS)
+        floor = max(200, min(1200, int(min_words or 500)))
+        target_upper = floor + 150
+        rules = StyleGateRules(
+            min_words=floor,
+            max_words=floor + 400,
+            ban_em_dashes=self.policy.ban_em_dashes,
+            ban_discipline_signposting=self.policy.ban_discipline_signposting,
+            ban_filler_openers=self.policy.ban_filler_openers,
+            ban_narrative_bullets=self.policy.ban_narrative_bullets,
+            ban_nonfinal_wrapup=False,
+        )
+
+        max_retries = max(1, min(6, int(self.policy.max_beat_retries)))
+        repair_block = ""
+        history: List[Dict[str, Any]] = []
+        last_prose = ""
+        last_lint = None
+        used_model = model or self.policy.default_model
+
+        for attempt in range(1, max_retries + 1):
+            prompt = (
+                f"TOPIC: {chosen_topic}\n"
+                f"LENGTH REQUIREMENT: Write at least {floor} words (aim for {floor}-{target_upper} words) "
+                "of continuous, concrete, human-cadenced prose in full paragraphs.\n"
+                "HARD RULES: Zero em dashes (no — or --), zero bullet or numbered lists, "
+                "zero discipline signposting, zero AI filler openers, and no assistant preamble or <think> tags.\n"
+            )
+            if repair_block:
+                prompt += f"\n{repair_block}\n"
+            prompt += "\nBegin the essay directly:"
+
+            res = await self.generate(
+                stage=BookStage.QUICK_TEST,
+                prompt=prompt,
+                model=model,
+                session_id="quick-test",
+                max_tokens=max(1200, int(target_upper * 2.2)),
+                client=client,
+            )
+            used_model = res["model"]
+            prose = res["content"].strip()
+            last_prose = prose
+            lint_res = lint_beat_prose(
+                prose,
+                rules=rules,
+                is_final_beat=True,
+                is_narrative=True,
+            )
+            last_lint = lint_res
+            history.append(
+                {
+                    "attempt": attempt,
+                    "word_count": lint_res.word_count,
+                    "passed": lint_res.passed,
+                    "violations": [v.code for v in lint_res.violations],
+                }
+            )
+            if lint_res.passed:
+                self._record_audit(
+                    session_id="quick-test",
+                    stage=BookStage.QUICK_TEST.value,
+                    model=used_model,
+                    status="gate_passed",
+                    completion_tokens=lint_res.word_count,
+                    reason=f"Quick test ({floor}w floor) passed Style Gate ({lint_res.word_count}w) on attempt {attempt}",
+                )
+                return {
+                    "ok": True,
+                    "passed": True,
+                    "topic": chosen_topic,
+                    "model": used_model,
+                    "min_words": floor,
+                    "word_count": lint_res.word_count,
+                    "attempts": attempt,
+                    "prose": prose,
+                    "lint_report": lint_res.to_dict(),
+                    "attempt_history": history,
+                }
+            repair_block = lint_res.repair_instructions
+
+        failed_report = last_lint.to_dict() if last_lint else {"passed": False, "violations": []}
+        return {
+            "ok": False,
+            "passed": False,
+            "topic": chosen_topic,
+            "model": used_model,
+            "min_words": floor,
+            "word_count": int(failed_report.get("word_count", 0)),
+            "attempts": max_retries,
+            "prose": last_prose,
+            "lint_report": failed_report,
+            "attempt_history": history,
+            "error": (
+                f"Quick test rejected by Anti-LLM Style Gate after {max_retries} attempt(s): "
                 + ", ".join(v["code"] for v in failed_report.get("violations", []))
             ),
         }

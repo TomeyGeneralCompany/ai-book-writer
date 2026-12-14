@@ -170,6 +170,27 @@ export default function QwenBookStudioPage() {
   const [ledgerVal, setLedgerVal] = useState('')
   const [ledgerDep, setLedgerDep] = useState('')
 
+  // 500-Word Topic Smoke Test state
+  const [qtTopic, setQtTopic] = useState('')
+  const [qtMinWords, setQtMinWords] = useState<number>(500)
+  const [qtTopics, setQtTopics] = useState<string[]>([
+    'How winter icebreakers keep Great Lakes shipping lanes open through February',
+    'How nineteenth-century Fresnel lenses kept lighthouse beams visible through coastal fog',
+    'The craft of building dry-stone farm walls that stand for a century without mortar',
+    'How small-town grain elevators shaped branch railroads across the upper Midwest',
+    'Why split white-cedar roof shingles outlast pine in wet northern lakeshore climates',
+    'How logging river drives moved white pine down Michigan rivers during the spring thaw',
+  ])
+  const [qtResult, setQtResult] = useState<{
+    passed: boolean
+    topic: string
+    model: string
+    word_count: number
+    attempts: number
+    prose: string
+    error?: string
+  } | null>(null)
+
   // Style gate live test
   const [lintSample, setLintSample] = useState('')
   const [lintIsFinal, setLintIsFinal] = useState(false)
@@ -415,6 +436,39 @@ export default function QwenBookStudioPage() {
     }
   }
 
+  const pickRandomSmokeTopic = () => {
+    const choice = qtTopics[Math.floor(Math.random() * qtTopics.length)]
+    setQtTopic(choice)
+  }
+
+  const runQuickSmokeTest = async () => {
+    setBusy('quick-test')
+    try {
+      const res = await fetch(`${API_BASE}/controller/quick-test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          topic: qtTopic.trim() || null,
+          min_words: qtMinWords,
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.detail || data.message || 'Quick test blocked')
+      if (data.topic) setQtTopic(data.topic)
+      setQtResult(data)
+      await fetchController()
+      if (data.passed) {
+        showBanner('ok', `500-Word Smoke Test PASSED (${data.word_count} words in ${data.attempts} attempt(s) via ${data.model}).`)
+      } else {
+        showBanner('err', data.error || 'Smoke test failed Anti-LLM Style Gate.')
+      }
+    } catch (err) {
+      showBanner('err', err instanceof Error ? err.message : 'Quick smoke test failed')
+    } finally {
+      setBusy(null)
+    }
+  }
+
   const runStyleLintTest = async () => {
     if (!detail || !lintSample.trim()) return
     setBusy('lint-test')
@@ -510,7 +564,7 @@ export default function QwenBookStudioPage() {
             { id: 'studio', label: 'Stage Gates & Beats', icon: FileText },
             { id: 'ledger', label: 'Rolling State Ledger & Prose Anchor', icon: Lock },
             { id: 'config', label: 'Qwen Controller & Style Gate Config', icon: Sliders },
-            { id: 'lint', label: 'Anti-LLM Style Gate Inspector', icon: Shield },
+            { id: 'lint', label: '500-Word Test & Style Gate', icon: Shield },
           ].map((t) => {
             const Icon = t.icon
             const active = activeTab === t.id
@@ -1170,8 +1224,76 @@ export default function QwenBookStudioPage() {
           </div>
         )}
 
-        {/* TAB: LIVE ANTI-LLM STYLE GATE INSPECTOR */}
+        {/* TAB: 500-WORD SMOKE TEST & ANTI-LLM STYLE GATE */}
         {activeTab === 'lint' && (
+          <div className="space-y-6">
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-white">
+                    500-Word Topic Smoke Test (Local Qwen + Anti-LLM Style Gate)
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    Test local Qwen end-to-end anytime on any topic (or leave blank to pick a random topic automatically).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={pickRandomSmokeTopic}
+                  className="text-xs px-3 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200"
+                >
+                  Pick Random Topic
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <input
+                  value={qtTopic}
+                  onChange={(e) => setQtTopic(e.target.value)}
+                  placeholder="Enter any topic or leave blank for a random one..."
+                  className="sm:col-span-3 bg-slate-950 border border-slate-700 rounded-md px-3 py-2 text-xs text-white"
+                />
+                <input
+                  type="number"
+                  min={200}
+                  max={1200}
+                  step={50}
+                  value={qtMinWords}
+                  onChange={(e) => setQtMinWords(Number(e.target.value))}
+                  title="Minimum Word Floor"
+                  className="bg-slate-950 border border-slate-700 rounded-md px-3 py-2 text-xs text-white font-mono"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={runQuickSmokeTest}
+                disabled={busy === 'quick-test'}
+                className="bg-teal-500 hover:bg-teal-400 disabled:opacity-50 text-slate-950 font-semibold text-xs px-4 py-2 rounded-md"
+              >
+                {busy === 'quick-test' ? 'Generating via Local Qwen...' : `Run ${qtMinWords}-Word Qwen Test`}
+              </button>
+
+              {qtResult && (
+                <div
+                  className={`p-4 rounded-lg border space-y-2 ${
+                    qtResult.passed
+                      ? 'bg-emerald-950/40 border-emerald-700/60'
+                      : 'bg-rose-950/40 border-rose-700/60'
+                  }`}
+                >
+                  <div className="text-xs font-mono text-slate-200">
+                    {qtResult.passed ? 'PASSED Style Gate' : 'REJECTED'} · {qtResult.word_count} words ·{' '}
+                    {qtResult.attempts} attempt(s) · {qtResult.model}
+                  </div>
+                  <div className="text-xs text-teal-300 font-semibold">Topic: {qtResult.topic}</div>
+                  <div className="bg-slate-950 border border-slate-800 rounded p-3 max-h-80 overflow-y-auto text-sm leading-relaxed text-slate-200 whitespace-pre-wrap font-serif">
+                    {qtResult.prose}
+                  </div>
+                </div>
+              )}
+            </div>
+
           <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
             <h2 className="text-sm font-semibold text-white">
               Deterministic Anti-LLM Style Gate Linter (Instant Python Check)
@@ -1224,6 +1346,7 @@ export default function QwenBookStudioPage() {
                 )}
               </div>
             )}
+          </div>
           </div>
         )}
       </main>
