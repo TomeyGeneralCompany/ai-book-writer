@@ -21,7 +21,8 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
+import math
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -317,11 +318,28 @@ class ControllerPolicy:
         BookStage.QUICK_TEST,
     )
 
+    def compute_dynamic_budget(
+        self,
+        *,
+        target_beats: Optional[int] = None,
+        target_words: Optional[int] = None,
+    ) -> Tuple[int, int]:
+        """Scale session step and token caps dynamically to the book's beat/word target."""
+        beats = max(1, int(target_beats or self.target_beats))
+        words = max(100, int(target_words or self.target_words))
+        continuity_overhead = (1.0 / self.continuity_every_n_beats) if self.continuity_every_n_beats > 0 else 0.0
+        steps_per_beat = 1.0 + float(self.max_beat_retries) + (1.0 if self.auto_extract_ledger else 0.0) + continuity_overhead
+        overhead_steps = 25
+        dyn_steps = min(5000, max(self.max_steps_per_session, math.ceil(beats * steps_per_beat + overhead_steps)))
+        tokens_per_call = int(words * 1.6) + 2500
+        dyn_tokens = min(20_000_000, max(self.max_session_tokens, int(dyn_steps * tokens_per_call * 1.15)))
+        return dyn_steps, dyn_tokens
+
     @classmethod
     def from_dict(cls, cfg: Dict[str, Any]) -> "ControllerPolicy":
-        tb = max(150, min(250, int(cfg.get("target_beats", 180))))
-        mw = max(700, min(1000, int(cfg.get("min_words", 750))))
-        tw = max(mw, min(1000, int(cfg.get("target_words", 850))))
+        tb = max(8, min(300, int(cfg.get("target_beats", 180))))
+        mw = max(100, min(1000, int(cfg.get("min_words", 750))))
+        tw = max(mw, min(1200, int(cfg.get("target_words", 850))))
         mx = max(tw + 150, min(2200, int(cfg.get("max_words", 1200))))
         pa = max(500, min(3000, int(cfg.get("prose_anchor_words", 1500))))
         return cls(
@@ -576,18 +594,31 @@ class QwenBookController:
             return Path(self.ledger.db_path).parent / "ollama-inference.lock"
         return Path("/tmp/qwen-book-studio-ollama.lock")
 
-    @contextmanager
-    def _ollama_slot(self, *, timeout_s: float = 60.0):
-        """Acquire process-wide OS lock shared with WALT/MAVIS/LOTUS before calling local Ollama."""
+    @asynccontextmanager
+    async def _async_ollama_slot(self, *, timeout_s: float = 60.0):
+        """Acquire process-wide OS lock shared with WALT/ZAYA/MAVIS/LOTUS without blocking the event loop."""
         lock_path = self._resolve_lock_path()
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         deadline = time.monotonic() + max(1.0, timeout_s)
         with lock_path.open("a+") as lock_file:
             win_locked = False
+            msvcrt_mod = None
+            if fcntl is None:
+                try:
+                    import msvcrt as msvcrt_mod  # type: ignore
+                except ImportError:
+                    msvcrt_mod = None
             while True:
                 try:
                     if fcntl is not None:
                         fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    elif msvcrt_mod is not None:
+                        lock_file.seek(0)
+                        try:
+                            msvcrt_mod.locking(lock_file.fileno(), msvcrt_mod.LK_NBLCK, 1)
+                        except OSError as exc:
+                            raise BlockingIOError("Local Qwen inference slot busy") from exc
+                        win_locked = True
                     else:
                         if not _WIN_OLLAMA_LOCK.acquire(blocking=False):
                             raise BlockingIOError("Local Qwen inference slot busy")
@@ -596,12 +627,19 @@ class QwenBookController:
                 except BlockingIOError:
                     if time.monotonic() >= deadline:
                         raise QwenBackendError(f"Local Ollama inference lock timed out after {timeout_s}s")
-                    time.sleep(0.05)
+                    await asyncio.sleep(0.05)
             try:
                 yield
             finally:
                 if win_locked:
-                    _WIN_OLLAMA_LOCK.release()
+                    if msvcrt_mod is not None:
+                        try:
+                            lock_file.seek(0)
+                            msvcrt_mod.locking(lock_file.fileno(), msvcrt_mod.LK_UNLCK, 1)
+                        except OSError:
+                            pass
+                    else:
+                        _WIN_OLLAMA_LOCK.release()
 
     # ------------------------------------------------------------------
     # UI-Editable Persistent Configuration & Ollama Discovery
@@ -864,14 +902,22 @@ class QwenBookController:
                 code="RATE_LIMITED",
             )
 
-        if sess.steps_used >= self.policy.max_steps_per_session:
+        proj_for_budget = self.ledger.get_project(session_id) if session_id not in ("default", "system", "smoke_test") else None
+        if proj_for_budget:
+            eff_step_cap, eff_token_cap = self.policy.compute_dynamic_budget(
+                target_beats=proj_for_budget.get("target_beats"),
+            )
+        else:
+            eff_step_cap, eff_token_cap = self.policy.max_steps_per_session, self.policy.max_session_tokens
+
+        if sess.steps_used >= eff_step_cap:
             raise ControllerPolicyError(
-                f"Session '{session_id}' reached step cap ({self.policy.max_steps_per_session}).",
+                f"Session '{session_id}' reached step cap ({eff_step_cap}).",
                 code="SESSION_STEP_BUDGET_EXCEEDED",
             )
-        if sess.tokens_used >= self.policy.max_session_tokens:
+        if sess.tokens_used >= eff_token_cap:
             raise ControllerPolicyError(
-                f"Session '{session_id}' reached token cap ({self.policy.max_session_tokens}).",
+                f"Session '{session_id}' reached token cap ({eff_token_cap}).",
                 code="SESSION_TOKEN_BUDGET_EXCEEDED",
             )
 
@@ -920,7 +966,7 @@ class QwenBookController:
         owns_client = client is None
         cli = client or httpx.AsyncClient(timeout=self.policy.request_timeout_s)
         try:
-            with self._ollama_slot(timeout_s=min(120.0, self.policy.request_timeout_s)):
+            async with self._async_ollama_slot(timeout_s=min(120.0, self.policy.request_timeout_s)):
                 resp = await cli.post(f"{endpoint}/api/chat", json=payload)
             resp.raise_for_status()
             data = resp.json()
@@ -1278,9 +1324,9 @@ class QwenBookController:
         proj = self.ledger.get_project(project_id)
         if not proj:
             raise ControllerPolicyError(f"Book project '{project_id}' not found.", code="PROJECT_NOT_FOUND")
-        total = max(150, min(250, int(target_beats or proj["target_beats"] or self.policy.target_beats)))
+        total = max(8, min(300, int(target_beats or proj["target_beats"] or self.policy.target_beats)))
 
-        chapter_count = max(15, min(25, round(total / 10)))
+        chapter_count = max(1, min(25, round(total / 10)))
         base_per_ch, rem = divmod(total, chapter_count)
         beats_plan: List[Dict[str, Any]] = []
         ledger_block = self.ledger.render_locked_ledger_prompt(project_id)
@@ -1320,20 +1366,20 @@ class QwenBookController:
             for ch in range(1, chapter_count + 1):
                 count_in_ch = base_per_ch + (1 if ch <= rem else 0)
                 for sub in range(1, count_in_ch + 1):
-                    seed = raw_beats[beat_idx % len(raw_beats)] if raw_beats else {}
+                    seed = raw_beats[(beat_idx * len(raw_beats)) // total] if raw_beats else {}
                     seed_title = str(seed.get("title") or f"Chapter {ch} Movement").strip()
                     seed_obj = str(seed.get("objective") or proj["brief"][:200]).strip()
                     is_last_global = (beat_idx + 1) == total
                     phase_label = (
                         "Final resolution beat (earned conclusion permitted)"
                         if is_last_global
-                        else f"Chapter {ch}, Beat {sub}/{count_in_ch} — advance sustained prose with ZERO wrap-up"
+                        else f"Chapter {ch}, Beat {sub}/{count_in_ch}: advance sustained prose with ZERO wrap-up"
                     )
                     beats_plan.append(
                         {
                             "chapter_number": ch,
                             "title": f"{seed_title} ({ch}.{sub})",
-                            "objective": f"{seed_obj} — {phase_label}",
+                            "objective": f"{seed_obj}: {phase_label}",
                             "is_narrative": bool(seed.get("is_narrative", True)),
                         }
                     )
@@ -1776,8 +1822,8 @@ class QwenBookController:
             f"[Beat #{b['beat_index']} - {b['title']}]\n{b['prose'][:2000]}" for b in recent
         )
         prompt = (
-            f"LOCKED ROLLING STATE LEDGER:\n{ledger_text}\n\n"
-            f"RECENT COMMITTED BEATS ({recent[0]['beat_index']}-{recent[-1]['beat_index']}):\n{excerpt[:26000]}\n\n"
+            f"LOCKED ROLLING STATE LEDGER:\n{ledger_text[:6000]}\n\n"
+            f"RECENT COMMITTED BEATS ({recent[0]['beat_index']}-{recent[-1]['beat_index']}):\n{excerpt[:24000]}\n\n"
             "Check for hard contradictions against the Locked Rolling State Ledger. "
             'Return strictly JSON: {"passed": true, "critical_conflicts": [], "timeline_issues": [], "character_issues": [], "notes": []}.'
         )

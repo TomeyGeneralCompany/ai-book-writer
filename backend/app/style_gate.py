@@ -142,14 +142,45 @@ def strip_reasoning_tags(text: str, *, keep_after_unmatched_close: bool = True) 
     return cleaned.strip()
 
 
+_SOFT_PREAMBLE_STARTS = (
+    "okay",
+    "ok,",
+    "ok.",
+    "let's",
+    "let me",
+    "i need to",
+    "i should",
+    "i will",
+    "first,",
+    "to write",
+)
+_HARD_PREAMBLE_STARTS = tuple(s for s in _META_PREAMBLE_STARTS if s not in _SOFT_PREAMBLE_STARTS)
+_META_INSTRUCTION_NOUNS = (
+    "beat",
+    "chapter",
+    "word",
+    "prose",
+    "prompt",
+    "outline",
+    "paragraph",
+    "section",
+    "style gate",
+    "controller",
+    "ledger",
+)
+
+
 def is_meta_preamble(text: str) -> bool:
     """Detect Qwen3 chain-of-thought or controller rule restatement leaked into output."""
     body = str(text or "").strip()
     if not body:
         return True
     first_para = body.split("\n\n", 1)[0].strip().lower()
-    if any(first_para.startswith(prefix) for prefix in _META_PREAMBLE_STARTS):
+    if any(first_para.startswith(prefix) for prefix in _HARD_PREAMBLE_STARTS):
         return True
+    if any(first_para.startswith(prefix) for prefix in _SOFT_PREAMBLE_STARTS):
+        if not first_para.startswith(('"', "'", "“", "‘")) and any(noun in first_para for noun in _META_INSTRUCTION_NOUNS):
+            return True
     low = body.lower()
     if any(marker in low for marker in _META_PREAMBLE_MARKERS):
         return True

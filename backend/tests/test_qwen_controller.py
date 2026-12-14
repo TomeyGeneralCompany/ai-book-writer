@@ -428,5 +428,51 @@ class TestWaltControllerLifecycle(unittest.TestCase):
         self.controller.resume()
 
 
+
+    def test_dynamic_budget_scales_above_static_defaults(self):
+        steps, tokens = self.controller.policy.compute_dynamic_budget(target_beats=220, target_words=900)
+        self.assertGreater(steps, 600)
+        self.assertGreater(tokens, 1_500_000)
+
+    def test_beat_plan_supports_kids_book_and_sequential_anchors(self):
+        self.controller.update_config({"enforce_stage_gates": False})
+        proj = self.ledger.create_project(
+            title="The Little Lantern",
+            brief="A gentle children's story about honesty and courage.",
+            target_beats=12,
+            min_words=150,
+        )
+        pid = proj["id"]
+        anchors = json.dumps({
+            "beats": [
+                {"chapter_number": 1, "title": "Opening", "objective": "Introduce lantern", "is_narrative": True},
+                {"chapter_number": 1, "title": "Middle", "objective": "Cross the creek", "is_narrative": True},
+                {"chapter_number": 1, "title": "Ending", "objective": "Return home safely", "is_narrative": True},
+            ]
+        })
+        res = asyncio.run(
+            self.controller.generate_beat_plan(
+                pid,
+                target_beats=12,
+                client=FakeOllamaClient([anchors]),
+            )
+        )
+        self.assertEqual(res["beats_created"], 12)
+        beats = self.ledger.list_beats(pid, limit=20)
+        self.assertEqual(len(beats), 12)
+        # Sequential proportional mapping: first 4 from Opening, middle 4 from Middle, last 4 from Ending
+        self.assertTrue(beats[0]["title"].startswith("Opening"))
+        self.assertTrue(beats[5]["title"].startswith("Middle"))
+        self.assertTrue(beats[11]["title"].startswith("Ending"))
+        self.assertTrue(all("\u2014" not in b["objective"] for b in beats))
+
+    def test_style_gate_allows_dialogue_and_treatise_openers_but_blocks_cot(self):
+        from app.style_gate import is_meta_preamble
+
+        self.assertTrue(is_meta_preamble("Okay, let's write the next beat of about 850 words."))
+        self.assertFalse(is_meta_preamble('"Let\'s check the barn," Tommy whispered.'))
+        self.assertFalse(is_meta_preamble("First, consider the tension of a single wire."))
+
+
 if __name__ == "__main__":
     unittest.main()

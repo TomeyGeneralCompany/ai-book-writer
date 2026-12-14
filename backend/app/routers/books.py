@@ -22,8 +22,8 @@ class CreateBookRequest(BaseModel):
     style_guide: str = Field(default="", max_length=6000)
     genre: str = Field(default="", max_length=80)
     source_text: str = Field(default="", max_length=2_000_000)
-    target_beats: Optional[int] = Field(default=None, ge=150, le=250)
-    min_words: Optional[int] = Field(default=None, ge=700, le=1000)
+    target_beats: Optional[int] = Field(default=None, ge=8, le=300)
+    min_words: Optional[int] = Field(default=None, ge=100, le=1000)
     target_words: Optional[int] = Field(default=None, ge=700, le=1000)
     prose_anchor_words: Optional[int] = Field(default=None, ge=500, le=3000)
 
@@ -36,7 +36,7 @@ class UpdateSourceRequest(BaseModel):
 
 class StageRunRequest(BaseModel):
     model: Optional[str] = None
-    target_beats: Optional[int] = Field(default=None, ge=150, le=250)
+    target_beats: Optional[int] = Field(default=None, ge=8, le=300)
     max_chunks: Optional[int] = Field(default=None, ge=1, le=64)
     plot_seeds: Optional[List[str]] = None
 
