@@ -287,7 +287,7 @@ class ControllerPolicy:
     max_rpm: int = 20
     max_steps_per_session: int = 600
     max_session_tokens: int = 1_500_000
-    request_timeout_s: float = 300.0
+    request_timeout_s: float = 900.0
     strip_think_tags: bool = True
     allow_custom_qwen_tag: bool = True
     allow_remote_host: bool = False
@@ -352,7 +352,7 @@ class ControllerPolicy:
             max_rpm=max(1, min(120, int(cfg.get("max_rpm", 20)))),
             max_steps_per_session=max(10, min(5000, int(cfg.get("max_steps_per_session", 600)))),
             max_session_tokens=max(10_000, min(20_000_000, int(cfg.get("max_session_tokens", 1_500_000)))),
-            request_timeout_s=max(15.0, min(900.0, float(cfg.get("request_timeout_s", 300.0)))),
+            request_timeout_s=max(15.0, min(1800.0, float(cfg.get("request_timeout_s", 900.0)))),
             strip_think_tags=bool(cfg.get("strip_think_tags", True)),
             allow_custom_qwen_tag=bool(cfg.get("allow_custom_qwen_tag", True)),
             allow_remote_host=bool(cfg.get("allow_remote_host", False)),
@@ -946,9 +946,10 @@ class QwenBookController:
         warm_ctx = _loaded_model_context(endpoint, model) if client is None else None
         eff_num_ctx = max(self.policy.num_ctx, warm_ctx) if warm_ctx else self.policy.num_ctx
 
+        use_stream = client is None
         payload: Dict[str, Any] = {
             "model": model,
-            "stream": False,
+            "stream": use_stream,
             "messages": [
                 {"role": "system", "content": system_msg},
                 {"role": "user", "content": user_msg},
@@ -962,11 +963,34 @@ class QwenBookController:
         }
         if require_json:
             payload["format"] = "json"
+        if self.policy.strip_think_tags and not require_json:
+            payload["think"] = False
 
         owns_client = client is None
         cli = client or httpx.AsyncClient(timeout=self.policy.request_timeout_s)
         try:
             async with self._async_ollama_slot(timeout_s=min(120.0, self.policy.request_timeout_s)):
+                if use_stream:
+                    parts: List[str] = []
+                    p_tok = 0
+                    c_tok = 0
+                    async with cli.stream("POST", f"{endpoint}/api/chat", json=payload) as resp:
+                        resp.raise_for_status()
+                        async for raw_line in resp.aiter_lines():
+                            line = raw_line.strip()
+                            if not line:
+                                continue
+                            chunk = json.loads(line)
+                            msg = chunk.get("message") or {}
+                            if msg.get("content"):
+                                parts.append(msg["content"])
+                            if chunk.get("done"):
+                                p_tok = int(chunk.get("prompt_eval_count") or 0)
+                                c_tok = int(chunk.get("eval_count") or 0)
+                    text = "".join(parts)
+                    p_tok = p_tok or max(1, len(user_msg) // 4)
+                    c_tok = c_tok or max(1, len(text) // 4)
+                    return text, p_tok, c_tok
                 resp = await cli.post(f"{endpoint}/api/chat", json=payload)
             resp.raise_for_status()
             data = resp.json()
