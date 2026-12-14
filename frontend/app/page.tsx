@@ -1,639 +1,1232 @@
 'use client'
 
-import { useState, useEffect, useRef } from 'react'
-import { useStore } from '@/lib/zustand'
-import type { Message, AppState, User, Usage, BookEstimate } from '@/lib/zustand'
-import { BookOpen, Loader2, DollarSign, Zap, LogOut, User as UserIcon, CheckCircle, XCircle } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import {
+  AlertTriangle,
+  BookOpen,
+  CheckCircle2,
+  Download,
+  FileText,
+  Lock,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  Save,
+  Shield,
+  Sliders,
+  Trash2,
+  Unlock,
+} from 'lucide-react'
 
-// Safe navigation function to avoid security scan false positives
-// Only allows navigation to predefined safe URLs
-function safeNavigate(type: 'cookie_error' | 'auth_error') {
-  const safeUrls = {
-    cookie_error: '/login?error=cookie_failed',
-    auth_error: '/login?error=auth_failed'
+const API_BASE = '/api/backend/v1'
+
+interface ControllerConfig {
+  default_model: string
+  ollama_url: string
+  max_concurrent: number
+  max_rpm: number
+  max_steps_per_session: number
+  max_session_tokens: number
+  request_timeout_s: number
+  strip_think_tags: boolean
+  allow_custom_qwen_tag: boolean
+  allow_remote_host: boolean
+  paused: boolean
+  enforce_stage_gates: boolean
+  target_beats: number
+  min_words: number
+  target_words: number
+  max_words: number
+  prose_anchor_words: number
+  max_beat_retries: number
+  ban_em_dashes: boolean
+  ban_discipline_signposting: boolean
+  ban_filler_openers: boolean
+  ban_narrative_bullets: boolean
+  ban_nonfinal_wrapup: boolean
+}
+
+interface ControllerStatus {
+  provider: string
+  default_model: string
+  allowed_models: string[]
+  ollama_url: string
+  paused: boolean
+  active_calls: number
+  stage_order: string[]
+  stage_prerequisites: Record<string, string[]>
+  config: ControllerConfig
+  limits: {
+    max_concurrent: number
+    max_rpm: number
+    rpm_used_last_60s: number
+    max_steps_per_session: number
+    max_session_tokens: number
+    request_timeout_s: number
+    strip_think_tags: boolean
   }
-  const url = safeUrls[type]
-  if (url) {
-    window.location.href = url
+  recent_audit: Array<{
+    ts?: string
+    stage?: string
+    model?: string
+    status?: string
+    reason?: string
+  }>
+}
+
+interface LedgerEntry {
+  id: string
+  category: string
+  entry_key: string
+  entry_value: string
+  depends_on: string
+  introduced_at_beat: number
+  locked: boolean
+}
+
+interface StyleViolation {
+  code: string
+  message: string
+  sample?: string
+}
+
+interface BeatRow {
+  beat_index: number
+  chapter_number: number
+  title: string
+  objective: string
+  is_narrative: boolean
+  is_final: boolean
+  status: string
+  prose: string
+  word_count: number
+  attempts: number
+  lint_report?: {
+    passed?: boolean
+    word_count?: number
+    violations?: StyleViolation[]
   }
 }
 
-export default function Home() {
-  const [brief, setBrief] = useState('')
-  const [styleGuide, setStyleGuide] = useState('')
-  const [targetChapters, setTargetChapters] = useState(10)
-  const [model, setModel] = useState('qwen3:4b')
-  const [streamedContent, setStreamedContent] = useState('')
-  const [authStatus, setAuthStatus] = useState<'checking' | 'success' | 'failed' | null>(null)
-  const [authMessage, setAuthMessage] = useState<string | null>(null)
-  
-  type ErrorInfo = {
-    message: string
-    hint?: string
-    diagnostics?: { error_id?: string; request_id?: string; error_code?: string; timestamp: string }
-  }
-  const [errorInfo, setErrorInfo] = useState<ErrorInfo | null>(null)
-  
-  const messages = useStore((state: AppState) => state.messages)
-  const addMessage = useStore((state: AppState) => state.addMessage)
-  const isGenerating = useStore((state: AppState) => state.isGenerating)
-  const setGenerating = useStore((state: AppState) => state.setGenerating)
-  const progress = useStore((state: AppState) => state.progress)
-  const setProgress = useStore((state: AppState) => state.setProgress)
-  const totalCost = useStore((state: AppState) => state.totalCost)
-  const incrementCost = useStore((state: AppState) => state.incrementCost)
-  const user = useStore((state: AppState) => state.user)
-  const setUser = useStore((state: AppState) => state.setUser)
-  const usage = useStore((state: AppState) => state.usage)
-  const setUsage = useStore((state: AppState) => state.setUsage)
-  const bookEstimate = useStore((state: AppState) => state.bookEstimate)
-  const setBookEstimate = useStore((state: AppState) => state.setBookEstimate)
-  
-  const scrollRef = useRef<HTMLDivElement>(null)
+interface BookProject {
+  id: string
+  title: string
+  brief: string
+  style_guide: string
+  genre: string
+  target_beats: number
+  min_words: number
+  target_words: number
+  prose_anchor_words: number
+  passed_gates: string[]
+  beats_total?: number
+  beats_committed?: number
+  total_words?: number
+}
+
+interface BookDetailPayload {
+  project: BookProject
+  beats: BeatRow[]
+  ledger: LedgerEntry[]
+  ledger_categories: string[]
+  prose_anchor_preview: string
+  prose_anchor_word_count: number
+}
+
+const STAGES = ['concept', 'outline', 'beat_plan', 'beat_draft'] as const
+const LEDGER_CATEGORIES = [
+  'definition',
+  'timeline',
+  'argument_dependency',
+  'terminology',
+  'character',
+] as const
+
+export default function QwenBookStudioPage() {
+  const [status, setStatus] = useState<ControllerStatus | null>(null)
+  const [config, setConfig] = useState<ControllerConfig | null>(null)
+  const [installedModels, setInstalledModels] = useState<string[]>([])
+  const [allowedModels, setAllowedModels] = useState<string[]>([])
+  const [ollamaOnline, setOllamaOnline] = useState<boolean>(false)
+  const [projects, setProjects] = useState<BookProject[]>([])
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [detail, setDetail] = useState<BookDetailPayload | null>(null)
+  const [selectedBeatIdx, setSelectedBeatIdx] = useState<number>(1)
+  const [activeTab, setActiveTab] = useState<'studio' | 'ledger' | 'config' | 'lint'>('studio')
+
+  // New book form
+  const [newTitle, setNewTitle] = useState('')
+  const [newGenre, setNewGenre] = useState('Non-Fiction / Literary')
+  const [newBrief, setNewBrief] = useState('')
+  const [newStyleGuide, setNewStyleGuide] = useState(
+    'Direct, grounded prose. Zero em dashes. Zero bullet lists in narrative. No summary wrap-ups on non-final beats.'
+  )
+  const [newTargetBeats, setNewTargetBeats] = useState<number>(180)
+
+  // Ledger form
+  const [ledgerCat, setLedgerCat] = useState<string>('definition')
+  const [ledgerKey, setLedgerKey] = useState('')
+  const [ledgerVal, setLedgerVal] = useState('')
+  const [ledgerDep, setLedgerDep] = useState('')
+
+  // Style gate live test
+  const [lintSample, setLintSample] = useState('')
+  const [lintIsFinal, setLintIsFinal] = useState(false)
+  const [lintResult, setLintResult] = useState<{
+    passed: boolean
+    word_count: number
+    violations: StyleViolation[]
+  } | null>(null)
+
+  const [busy, setBusy] = useState<string | null>(null)
+  const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
+
+  const showBanner = (type: 'ok' | 'err', text: string) => setBanner({ type, text })
+
+  const fetchController = useCallback(async () => {
+    try {
+      const [statusRes, modelsRes] = await Promise.all([
+        fetch(`${API_BASE}/controller/status`),
+        fetch(`${API_BASE}/controller/models`),
+      ])
+      if (statusRes.ok) {
+        const sData: ControllerStatus = await statusRes.json()
+        setStatus(sData)
+        setConfig(sData.config)
+        setNewTargetBeats(sData.config.target_beats || 180)
+      }
+      if (modelsRes.ok) {
+        const mData = await modelsRes.json()
+        setInstalledModels(Array.isArray(mData.installed_qwen_models) ? mData.installed_qwen_models : [])
+        setAllowedModels(Array.isArray(mData.allowed_models) ? mData.allowed_models : [])
+        setOllamaOnline(Boolean(mData.ollama_reachable))
+      }
+    } catch (err) {
+      showBanner('err', `Backend unreachable: ${err instanceof Error ? err.message : 'network error'}`)
+    }
+  }, [])
+
+  const fetchProjects = useCallback(async () => {
+    try {
+      const res = await fetch(`${API_BASE}/books`)
+      if (res.ok) {
+        const data = await res.json()
+        const list: BookProject[] = data.projects || []
+        setProjects(list)
+        if (!selectedId && list.length > 0) {
+          setSelectedId(list[0].id)
+        }
+      }
+    } catch {
+      // handled by status banner
+    }
+  }, [selectedId])
+
+  const fetchProjectDetail = useCallback(async (id: string) => {
+    try {
+      const res = await fetch(`${API_BASE}/books/${id}`)
+      if (res.ok) {
+        const data: BookDetailPayload = await res.json()
+        setDetail(data)
+      }
+    } catch {
+      // ignore
+    }
+  }, [])
 
   useEffect(() => {
-    // Check if we're coming from OAuth callback
-    const urlParams = new URLSearchParams(window.location.search)
-    const fromOAuth = urlParams.get('oauth') === 'success'
-    const fromOAuthError = urlParams.get('oauth') === 'error'
-    const errorMessage = urlParams.get('error')
-    
-    // Debug logging
-    if (process.env.NEXT_PUBLIC_DEBUG_AUTH === 'true') {
-      console.log('[Page] OAuth status check:', {
-        fromOAuth,
-        fromOAuthError,
-        errorMessage,
-        cookies: document.cookie,
-        referrer: document.referrer,
-      })
+    fetchController()
+    fetchProjects()
+  }, [fetchController, fetchProjects])
+
+  useEffect(() => {
+    if (selectedId) {
+      fetchProjectDetail(selectedId)
     }
-    
-    // Handle OAuth error
-    if (fromOAuthError) {
-      setAuthStatus('failed')
-      setAuthMessage(errorMessage || 'Authentication failed. Please try again.')
-      // Clean up URL
-      const newUrl = new URL(window.location.href)
-      newUrl.searchParams.delete('oauth')
-      newUrl.searchParams.delete('error')
-      window.history.replaceState({}, '', newUrl.toString())
+  }, [selectedId, fetchProjectDetail])
+
+  const toggleKillSwitch = async () => {
+    if (!status) return
+    setBusy('kill')
+    try {
+      const endpoint = status.paused ? 'resume' : 'pause'
+      const res = await fetch(`${API_BASE}/controller/${endpoint}`, { method: 'POST' })
+      if (!res.ok) throw new Error('Failed to toggle kill switch')
+      await fetchController()
+      showBanner(
+        'ok',
+        status.paused ? 'Qwen controller RESUMED.' : 'Qwen controller PAUSED (kill switch armed).'
+      )
+    } catch (err) {
+      showBanner('err', err instanceof Error ? err.message : 'Error toggling kill switch')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const saveConfig = async () => {
+    if (!config) return
+    setBusy('save-config')
+    try {
+      const res = await fetch(`${API_BASE}/controller/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(config),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.detail || 'Failed to save configuration')
+      await fetchController()
+      showBanner('ok', 'Qwen Controller, Beat Chunking, and Anti-LLM Style Gate settings saved to SQLite.')
+    } catch (err) {
+      showBanner('err', err instanceof Error ? err.message : 'Config save failed')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const createBook = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!newTitle.trim() || newBrief.trim().length < 10) {
+      showBanner('err', 'Provide a title and a brief of at least 10 characters.')
       return
     }
-    
-    // Fetch user profile and usage on mount
-    const fetchUserData = async () => {
-      try {
-        // If coming from OAuth, show checking status and wait longer for cookies
-        if (fromOAuth) {
-          setAuthStatus('checking')
-          setAuthMessage('Verifying authentication...')
-          
-          // Wait longer for cookies to fully propagate
-          await new Promise(resolve => setTimeout(resolve, 500))
-          
-          // First verify cookies are set
-          const verifyResponse = await fetch('/api/backend/auth/verify', {
-            credentials: 'include',
-          })
-          
-          if (verifyResponse.ok) {
-            const verifyData = await verifyResponse.json()
-            if (process.env.NEXT_PUBLIC_DEBUG_AUTH === 'true') {
-              console.log('[Page] Cookie verification:', verifyData)
-            }
-            
-            if (!verifyData.authenticated) {
-              // Cookies not properly set, wait more and retry once
-              await new Promise(resolve => setTimeout(resolve, 1000))
-              const retryResponse = await fetch('/api/backend/auth/verify', {
-                credentials: 'include',
-              })
-              if (retryResponse.ok) {
-                const retryData = await retryResponse.json()
-                if (!retryData.authenticated) {
-                  setAuthStatus('failed')
-                  setAuthMessage('Authentication failed. Cookies were not properly set. Please try logging in again.')
-                  // Clean up URL and redirect to login
-                  setTimeout(() => {
-                      safeNavigate('cookie_error')
-                  }, 2000)
-                  return
-                }
-              }
-            }
-          }
-        }
-        
-        // Fetch user profile
-        const userResponse = await fetch('/api/backend/auth/me', {
-          credentials: 'include',
-        })
-        
-        if (userResponse.ok) {
-          const userData = await userResponse.json()
-          setUser(userData as User)
-          
-          // Show success message if coming from OAuth
-          if (fromOAuth) {
-            setAuthStatus('success')
-            setAuthMessage(`Welcome back, ${userData.name || userData.email}!`)
-            // Clean up URL after successful auth
-            const newUrl = new URL(window.location.href)
-            newUrl.searchParams.delete('oauth')
-            window.history.replaceState({}, '', newUrl.toString())
-            // Clear success message after 3 seconds
-            setTimeout(() => {
-              setAuthStatus(null)
-              setAuthMessage(null)
-            }, 3000)
-          }
-        } else if (userResponse.status === 401) {
-          // Not authenticated
-          if (fromOAuth) {
-            setAuthStatus('failed')
-            setAuthMessage('Authentication failed. Please try again.')
-            setTimeout(() => {
-              safeNavigate('auth_error')
-            }, 2000)
-          }
-        }
-        
-        // Fetch usage data
-        const usageResponse = await fetch('/api/backend/v1/users/me/usage', {
-          credentials: 'include',
-        })
-        if (usageResponse.ok) {
-          const usageData = await usageResponse.json()
-          setUsage(usageData as Usage)
-        }
-      } catch (error) {
-        console.error('Failed to fetch user data:', error)
-        if (fromOAuth) {
-          setAuthStatus('failed')
-          setAuthMessage('Failed to verify authentication. Please try again.')
-        }
-      }
-    }
-    fetchUserData()
-  }, [setUser, setUsage])
-  
-  // Fetch cost estimate when parameters change
-  useEffect(() => {
-    const fetchEstimate = async () => {
-      if (!model || targetChapters < 1) return
-      
-      try {
-        const response = await fetch('/api/backend/v1/users/me/estimate', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          credentials: 'include',
-          body: JSON.stringify({
-            model,
-            target_chapters: targetChapters,
-            avg_prompt_tokens: 2000,
-            avg_completion_tokens: 4000,
-          }),
-        })
-        
-        if (response.ok) {
-          const estimate = await response.json()
-          setBookEstimate(estimate as BookEstimate)
-        }
-      } catch (error) {
-        console.error('Failed to fetch estimate:', error)
-      }
-    }
-    
-    fetchEstimate()
-  }, [model, targetChapters, setBookEstimate])
-
-  useEffect(() => {
-    scrollRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [streamedContent, messages])
-
-  const handleLogout = async () => {
-    await fetch('/api/backend/auth/logout', {
-      method: 'POST',
-      credentials: 'include',
-    })
-    window.location.href = '/login'
-  }
-
-  const startOutlineGeneration = async () => {
-    if (!brief.trim() || isGenerating) return
-    
-    setGenerating(true)
-    setProgress(0)
-    setStreamedContent('')
-    setErrorInfo(null)
-    
-    // Add user message
-    addMessage({
-      id: Date.now().toString(),
-      role: 'user',
-      content: `Generate outline for:\n${brief}`,
-      timestamp: new Date(),
-    })
-    
-    // Add assistant message placeholder
-    const assistantMessageId = Date.now().toString()
-    addMessage({
-      id: assistantMessageId,
-      role: 'assistant',
-      content: '',
-      timestamp: new Date(),
-    })
-    
+    setBusy('create-book')
     try {
-      // Create project (using demo project ID for now)
-      const projectId = '00000000-0000-0000-0000-000000000000'
-      
-      // Start SSE connection via API route that handles cookies properly
-      const eventSource = new EventSource(
-        `/api/outline/stream?` +
-        new URLSearchParams({
-          project_id: projectId,
-          brief: brief.trim(),
-          style_guide: styleGuide || '',
-          target_chapters: targetChapters.toString(),
-          model,
-        })
-      )
-      
-      let fullContent = ''
-      
-      eventSource.addEventListener('token', (event) => {
-        const token = event.data
-        fullContent += token
-        setStreamedContent(fullContent)
+      const res = await fetch(`${API_BASE}/books`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: newTitle.trim(),
+          brief: newBrief.trim(),
+          genre: newGenre.trim(),
+          style_guide: newStyleGuide.trim(),
+          target_beats: newTargetBeats,
+        }),
       })
-      
-      eventSource.addEventListener('checkpoint', (event) => {
-        try {
-          const checkpoint = JSON.parse(event.data)
-          if (checkpoint.progress) {
-            setProgress(checkpoint.progress * 100)
-          }
-          if (checkpoint.tokens) {
-            // Estimate cost (example rates)
-            const estimatedCost = checkpoint.tokens * 0.000015
-            incrementCost(estimatedCost)
-          }
-        } catch (e) {
-          console.error('Error parsing checkpoint:', e)
-        }
-      })
-      
-      eventSource.addEventListener('complete', (event) => {
-        try {
-          const completion = JSON.parse(event.data)
-          console.log('Generation complete:', completion)
-        } catch (e) {
-          console.error('Error parsing completion:', e)
-        }
-        eventSource.close()
-        setGenerating(false)
-        setProgress(100)
-      })
-      
-      eventSource.addEventListener('error', (event) => {
-        console.error('SSE error:', event)
-        eventSource.close()
-        setGenerating(false)
-
-        if (event instanceof MessageEvent && event.data) {
-          try {
-            const err = JSON.parse(event.data)
-            setErrorInfo({
-              message: err.message,
-              hint: err.hint,
-              diagnostics: {
-                error_id: err.error_id,
-                request_id: err.request_id,
-                error_code: err.error_code,
-                timestamp: err.timestamp,
-              },
-            })
-            addMessage({
-              id: Date.now().toString(),
-              role: 'system',
-              content: `Error: ${err.message}${err.hint ? ` Hint: ${err.hint}` : ''}`,
-              timestamp: new Date(),
-            })
-            return
-          } catch (e) {
-            console.error('Error parsing server error:', e)
-          }
-        }
-
-        const ts = new Date().toISOString()
-        setErrorInfo({
-          message: 'Connection issue: outline stream',
-          hint: 'Possible CORS, network, or server issue. Retry in a few seconds.',
-          diagnostics: { timestamp: ts, error_code: 'CONNECTION_ERROR' },
-        })
-        addMessage({
-          id: Date.now().toString(),
-          role: 'system',
-          content: 'Connection issue: outline stream. Please retry.',
-          timestamp: new Date(),
-        })
-      })
-
-      eventSource.onerror = () => {
-        eventSource.close()
-        setGenerating(false)
-      }
-      
-    } catch (error) {
-      console.error('Error starting generation:', error)
-      setGenerating(false)
-      const ts = new Date().toISOString()
-      setErrorInfo({
-        message: 'Connection issue: outline stream',
-        hint: 'Possible CORS, network, or server issue. Retry in a few seconds.',
-        diagnostics: { timestamp: ts, error_code: 'CONNECTION_ERROR' },
-      })
-      addMessage({
-        id: Date.now().toString(),
-        role: 'system',
-        content: 'Connection issue: outline stream. Please retry.',
-        timestamp: new Date(),
-      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.detail || 'Could not create book')
+      setNewTitle('')
+      setNewBrief('')
+      await fetchProjects()
+      setSelectedId(data.project.id)
+      showBanner('ok', `Created "${data.project.title}" (${data.project.target_beats} beats configured).`)
+    } catch (err) {
+      showBanner('err', err instanceof Error ? err.message : 'Create book failed')
+    } finally {
+      setBusy(null)
     }
   }
+
+  const runStage = async (stage: 'concept' | 'outline' | 'beat-plan') => {
+    if (!detail) return
+    setBusy(`stage-${stage}`)
+    try {
+      const res = await fetch(`${API_BASE}/books/${detail.project.id}/stage/${stage}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(stage === 'beat-plan' ? { target_beats: detail.project.target_beats } : {}),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.detail || `Stage ${stage} blocked`)
+      await Promise.all([fetchProjectDetail(detail.project.id), fetchProjects(), fetchController()])
+      showBanner('ok', `Stage gate "${stage}" PASSED via local Qwen.`)
+    } catch (err) {
+      showBanner('err', err instanceof Error ? err.message : `Stage ${stage} failed`)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const draftBeat = async (beatIndex?: number) => {
+    if (!detail) return
+    setBusy(beatIndex ? `draft-${beatIndex}` : 'draft-next')
+    try {
+      const url = beatIndex
+        ? `${API_BASE}/books/${detail.project.id}/beats/${beatIndex}/draft`
+        : `${API_BASE}/books/${detail.project.id}/beats/draft-next`
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(beatIndex ? {} : { count: 1 }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.detail || 'Beat draft blocked by controller')
+      await Promise.all([fetchProjectDetail(detail.project.id), fetchProjects(), fetchController()])
+      const beatRes = beatIndex ? data : (data.drafted && data.drafted[0]) || data
+      if (beatRes?.committed) {
+        if (beatRes.beat_index) setSelectedBeatIdx(beatRes.beat_index)
+        showBanner(
+          'ok',
+          `Beat #${beatRes.beat_index} PASSED Anti-LLM Style Gate (${beatRes.word_count} words in ${beatRes.attempts} attempt(s)) and committed.`
+        )
+      } else if (beatRes?.beat_index) {
+        setSelectedBeatIdx(beatRes.beat_index)
+        showBanner(
+          'err',
+          `Beat #${beatRes.beat_index} REJECTED after ${beatRes.attempts} attempt(s) by Style Gate (not committed).`
+        )
+      } else {
+        showBanner('ok', 'All planned beats are already committed.')
+      }
+    } catch (err) {
+      showBanner('err', err instanceof Error ? err.message : 'Beat draft failed')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const addLedgerEntry = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!detail || !ledgerKey.trim() || !ledgerVal.trim()) return
+    setBusy('add-ledger')
+    try {
+      const res = await fetch(`${API_BASE}/books/${detail.project.id}/ledger`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          category: ledgerCat,
+          entry_key: ledgerKey.trim(),
+          entry_value: ledgerVal.trim(),
+          depends_on: ledgerDep.trim(),
+          locked: true,
+        }),
+      })
+      if (!res.ok) throw new Error('Failed to lock ledger entry')
+      setLedgerKey('')
+      setLedgerVal('')
+      setLedgerDep('')
+      await fetchProjectDetail(detail.project.id)
+      showBanner('ok', 'Locked Rolling State Ledger entry saved to SQLite.')
+    } catch (err) {
+      showBanner('err', err instanceof Error ? err.message : 'Ledger save failed')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const deleteLedgerEntry = async (entryId: string) => {
+    if (!detail) return
+    try {
+      await fetch(`${API_BASE}/books/${detail.project.id}/ledger/${entryId}`, { method: 'DELETE' })
+      await fetchProjectDetail(detail.project.id)
+    } catch {
+      // ignore
+    }
+  }
+
+  const runStyleLintTest = async () => {
+    if (!detail || !lintSample.trim()) return
+    setBusy('lint-test')
+    try {
+      const res = await fetch(`${API_BASE}/books/${detail.project.id}/style-lint`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: lintSample,
+          is_final_beat: lintIsFinal,
+          is_narrative: true,
+        }),
+      })
+      const data = await res.json()
+      if (res.ok && data.lint) setLintResult(data.lint)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const project = detail?.project || null
+  const beats = detail?.beats || []
+  const ledger = detail?.ledger || []
+  const activeBeat = beats.find((b) => b.beat_index === selectedBeatIdx) || beats[0] || null
+  const passedSet = new Set(project?.passed_gates || [])
+  const modelOptions = allowedModels.length > 0 ? allowedModels : installedModels
 
   return (
-    <div className="flex min-h-screen flex-col bg-parchment dark:bg-indigo">
-      {/* Header */}
-      <header className="sticky top-0 z-10 border-b border-slate bg-indigo text-snow">
-        <div className="container mx-auto px-4 py-4 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <BookOpen className="h-6 w-6 text-gold" />
-            <h1 className="text-2xl font-serif font-bold">book.ai</h1>
+    <div className="min-h-screen bg-slate-950 text-slate-100">
+      {/* Top Controller Bar */}
+      <header className="border-b border-slate-800 bg-slate-900/90 sticky top-0 z-20 backdrop-blur">
+        <div className="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="h-9 w-9 rounded-lg bg-teal-500/15 border border-teal-500/30 flex items-center justify-center">
+              <BookOpen className="h-5 w-5 text-teal-400" />
+            </div>
+            <div>
+              <h1 className="text-base font-semibold text-white leading-tight">
+                Qwen Book Studio
+              </h1>
+              <p className="text-xs text-slate-400">
+                100% Local Qwen (Ollama) · Sequential Stage Gates · 150–250 Beats · SQLite Ledger · Anti-LLM Style Gate
+              </p>
+            </div>
           </div>
 
-          <div className="flex items-center gap-4">
-            {usage && (
-              <div className="flex items-center gap-3 text-sm">
-                <div className="flex items-center gap-1">
-                  <DollarSign className="h-4 w-4 text-gold" />
-                  <span className="font-mono">
-                    ${usage.month_usd.toFixed(2)} / ${usage.monthly_budget_usd.toFixed(0)}
-                  </span>
-                </div>
-                <div className="h-4 w-1 bg-gold/30" />
-                <span className="text-xs text-snow/80">
-                  ${usage.remaining_budget_usd.toFixed(2)} left
-                </span>
-              </div>
-            )}
+          <div className="flex items-center gap-2 flex-wrap">
+            <span
+              className={`text-xs px-2.5 py-1 rounded-md border font-mono ${
+                ollamaOnline
+                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                  : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+              }`}
+            >
+              {ollamaOnline
+                ? `Ollama Ready · ${status?.default_model || 'qwen3:8b'}`
+                : `Ollama Offline (${status?.ollama_url || '127.0.0.1:11434'})`}
+            </span>
 
-            {isGenerating && (
-              <div className="flex items-center gap-2">
-                <Loader2 className="h-4 w-4 animate-spin text-teal" />
-                <span className="text-sm">{Math.round(progress)}%</span>
-              </div>
-            )}
+            <button
+              onClick={fetchController}
+              className="text-xs px-2.5 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 flex items-center gap-1.5"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Scan Ollama
+            </button>
 
-            {user && (
-              <div className="flex items-center gap-2">
-                <div className="flex items-center gap-2 text-sm">
-                  {user.picture ? (
-                    <img
-                      src={user.picture}
-                      alt={user.name || user.email}
-                      className="h-8 w-8 rounded-full border border-gold"
-                    />
-                  ) : (
-                    <UserIcon className="h-5 w-5 text-gold" />
-                  )}
-                  <span className="hidden sm:inline">{user.name || user.email}</span>
-                </div>
-                <button
-                  onClick={handleLogout}
-                  className="p-2 hover:bg-indigo-700 rounded-lg transition-colors"
-                  title="Logout"
-                >
-                  <LogOut className="h-4 w-4" />
-                </button>
-              </div>
-            )}
+            <button
+              onClick={toggleKillSwitch}
+              disabled={busy === 'kill'}
+              className={`text-xs px-3 py-1.5 rounded-md font-semibold flex items-center gap-1.5 ${
+                status?.paused
+                  ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                  : 'bg-rose-600 hover:bg-rose-500 text-white'
+              }`}
+            >
+              {status?.paused ? (
+                <>
+                  <Play className="h-3.5 w-3.5" /> Resume Qwen
+                </>
+              ) : (
+                <>
+                  <Pause className="h-3.5 w-3.5" /> Kill Switch (Pause)
+                </>
+              )}
+            </button>
           </div>
+        </div>
+
+        {/* Navigation Tabs */}
+        <div className="max-w-7xl mx-auto px-4 flex gap-1 border-t border-slate-800/70 overflow-x-auto">
+          {[
+            { id: 'studio', label: 'Stage Gates & Beats', icon: FileText },
+            { id: 'ledger', label: 'Rolling State Ledger & Prose Anchor', icon: Lock },
+            { id: 'config', label: 'Qwen Controller & Style Gate Config', icon: Sliders },
+            { id: 'lint', label: 'Anti-LLM Style Gate Inspector', icon: Shield },
+          ].map((t) => {
+            const Icon = t.icon
+            const active = activeTab === t.id
+            return (
+              <button
+                key={t.id}
+                onClick={() => setActiveTab(t.id as typeof activeTab)}
+                className={`px-3.5 py-2.5 text-xs font-medium flex items-center gap-1.5 border-b-2 whitespace-nowrap transition-colors ${
+                  active
+                    ? 'border-teal-400 text-teal-300'
+                    : 'border-transparent text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {t.label}
+              </button>
+            )
+          })}
         </div>
       </header>
 
-      {/* Main Content */}
-      <main className="container mx-auto flex-1 px-4 py-8">
-        {/* Authentication Status Messages */}
-        {authStatus && (
-          <div className={`mb-4 border p-4 rounded-lg flex items-center gap-3 ${
-            authStatus === 'checking' ? 'border-blue-200 bg-blue-50 text-blue-800' :
-            authStatus === 'success' ? 'border-green-200 bg-green-50 text-green-800' :
-            'border-red-200 bg-red-50 text-red-800'
-          }`}>
-            {authStatus === 'checking' && <Loader2 className="h-5 w-5 animate-spin" />}
-            {authStatus === 'success' && <CheckCircle className="h-5 w-5" />}
-            {authStatus === 'failed' && <XCircle className="h-5 w-5" />}
-            <span className="font-medium">{authMessage}</span>
+      <main className="max-w-7xl mx-auto px-4 py-6 space-y-6">
+        {banner && (
+          <div
+            className={`px-4 py-3 rounded-lg border text-sm flex items-center justify-between ${
+              banner.type === 'ok'
+                ? 'bg-emerald-950/60 border-emerald-700/60 text-emerald-200'
+                : 'bg-rose-950/60 border-rose-700/60 text-rose-200'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {banner.type === 'ok' ? (
+                <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+              ) : (
+                <AlertTriangle className="h-4 w-4 text-rose-400 shrink-0" />
+              )}
+              <span>{banner.text}</span>
+            </div>
+            <button
+              onClick={() => setBanner(null)}
+              className="text-xs opacity-70 hover:opacity-100 ml-4"
+            >
+              Dismiss
+            </button>
           </div>
         )}
-        
-        {errorInfo && (
-          <div className="mb-4 border border-red-200 bg-red-50 text-red-800 p-4 rounded">
-            <p className="font-semibold">{errorInfo.message}</p>
-            {errorInfo.hint && <p className="text-sm mt-1">{errorInfo.hint}</p>}
-            {errorInfo.diagnostics && (
+
+        {/* TAB: CONFIG */}
+        {activeTab === 'config' && config && (
+          <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-white">
+                  Local Qwen Controller Settings (Persisted in SQLite)
+                </h2>
+                <span className="text-xs text-teal-400 font-mono">Zero CLI Required</span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block text-xs text-slate-300">
+                  Local Qwen Model
+                  <input
+                    list="ollama-qwen-models"
+                    value={config.default_model}
+                    onChange={(e) => setConfig({ ...config, default_model: e.target.value })}
+                    className="mt-1 w-full bg-slate-950 border border-slate-700 rounded-md px-2.5 py-2 text-xs text-white font-mono"
+                    placeholder="qwen3:8b"
+                  />
+                  <datalist id="ollama-qwen-models">
+                    {modelOptions.map((m) => (
+                      <option key={m} value={m} />
+                    ))}
+                  </datalist>
+                </label>
+
+                <label className="block text-xs text-slate-300">
+                  Ollama Local Endpoint
+                  <input
+                    value={config.ollama_url}
+                    onChange={(e) => setConfig({ ...config, ollama_url: e.target.value })}
+                    className="mt-1 w-full bg-slate-950 border border-slate-700 rounded-md px-2.5 py-2 text-xs text-white font-mono"
+                  />
+                </label>
+
+                <label className="block text-xs text-slate-300">
+                  Default Beat Count (150–250)
+                  <input
+                    type="number"
+                    min={150}
+                    max={250}
+                    value={config.target_beats}
+                    onChange={(e) => setConfig({ ...config, target_beats: Number(e.target.value) })}
+                    className="mt-1 w-full bg-slate-950 border border-slate-700 rounded-md px-2.5 py-2 text-xs text-white font-mono"
+                  />
+                </label>
+
+                <label className="block text-xs text-slate-300">
+                  Verbatim Prose Anchor (Words)
+                  <input
+                    type="number"
+                    min={500}
+                    max={3000}
+                    step={100}
+                    value={config.prose_anchor_words}
+                    onChange={(e) =>
+                      setConfig({ ...config, prose_anchor_words: Number(e.target.value) })
+                    }
+                    className="mt-1 w-full bg-slate-950 border border-slate-700 rounded-md px-2.5 py-2 text-xs text-white font-mono"
+                  />
+                </label>
+
+                <label className="block text-xs text-slate-300">
+                  Max Auto-Regen Retries / Beat
+                  <input
+                    type="number"
+                    min={1}
+                    max={8}
+                    value={config.max_beat_retries}
+                    onChange={(e) =>
+                      setConfig({ ...config, max_beat_retries: Number(e.target.value) })
+                    }
+                    className="mt-1 w-full bg-slate-950 border border-slate-700 rounded-md px-2.5 py-2 text-xs text-white font-mono"
+                  />
+                </label>
+
+                <label className="block text-xs text-slate-300">
+                  Max Concurrent / Max RPM
+                  <div className="mt-1 grid grid-cols-2 gap-2">
+                    <input
+                      type="number"
+                      min={1}
+                      max={8}
+                      value={config.max_concurrent}
+                      onChange={(e) =>
+                        setConfig({ ...config, max_concurrent: Number(e.target.value) })
+                      }
+                      className="bg-slate-950 border border-slate-700 rounded-md px-2 py-2 text-xs text-white font-mono"
+                    />
+                    <input
+                      type="number"
+                      min={1}
+                      max={120}
+                      value={config.max_rpm}
+                      onChange={(e) => setConfig({ ...config, max_rpm: Number(e.target.value) })}
+                      className="bg-slate-950 border border-slate-700 rounded-md px-2 py-2 text-xs text-white font-mono"
+                    />
+                  </div>
+                </label>
+              </div>
+
+              <label className="flex items-center gap-2.5 text-xs text-slate-200 pt-2">
+                <input
+                  type="checkbox"
+                  checked={config.enforce_stage_gates}
+                  onChange={(e) =>
+                    setConfig({ ...config, enforce_stage_gates: e.target.checked })
+                  }
+                  className="rounded border-slate-600 bg-slate-950 text-teal-500"
+                />
+                Enforce Sequential Stage Gates (CONCEPT → OUTLINE → BEAT_PLAN → BEAT_DRAFT)
+              </label>
+
+              {installedModels.length > 0 && (
+                <div className="pt-2 border-t border-slate-800">
+                  <p className="text-xs text-slate-400 mb-1.5">Installed Local Ollama Qwen Models:</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {installedModels.map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setConfig({ ...config, default_model: m })}
+                        className={`text-xs font-mono px-2 py-1 rounded border ${
+                          config.default_model === m
+                            ? 'bg-teal-500/20 border-teal-400 text-teal-200'
+                            : 'bg-slate-950 border-slate-700 text-slate-300 hover:border-slate-500'
+                        }`}
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+              <h2 className="text-sm font-semibold text-white">
+                Deterministic Anti-LLM Style Gate Rules
+              </h2>
+
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block text-xs text-slate-300">
+                  Word Floor / Beat (700–1000)
+                  <input
+                    type="number"
+                    min={700}
+                    max={1000}
+                    step={25}
+                    value={config.min_words}
+                    onChange={(e) => setConfig({ ...config, min_words: Number(e.target.value) })}
+                    className="mt-1 w-full bg-slate-950 border border-slate-700 rounded-md px-2.5 py-2 text-xs text-white font-mono"
+                  />
+                </label>
+
+                <label className="block text-xs text-slate-300">
+                  Target Words / Beat (700–1000)
+                  <input
+                    type="number"
+                    min={700}
+                    max={1000}
+                    step={25}
+                    value={config.target_words}
+                    onChange={(e) => setConfig({ ...config, target_words: Number(e.target.value) })}
+                    className="mt-1 w-full bg-slate-950 border border-slate-700 rounded-md px-2.5 py-2 text-xs text-white font-mono"
+                  />
+                </label>
+              </div>
+
+              <div className="space-y-2.5 text-xs text-slate-200">
+                {[
+                  ['ban_em_dashes', 'Reject em dashes (—, --, spaced en-dashes)'],
+                  ['ban_discipline_signposting', 'Reject discipline signposting ("From a sociological perspective...")'],
+                  ['ban_filler_openers', 'Reject banned AI filler openers ("In today\'s world", "Delve into")'],
+                  ['ban_narrative_bullets', 'Reject bullet/numbered list crutches inside narrative beats'],
+                  ['ban_nonfinal_wrapup', 'Enforce strict NO WRAP-UP / recap endings on non-final beats'],
+                  ['strip_think_tags', 'Strip <think> tags and reject assistant meta-chatter'],
+                ].map(([key, label]) => (
+                  <label key={key} className="flex items-center gap-2.5">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(config[key as keyof ControllerConfig])}
+                      onChange={(e) => setConfig({ ...config, [key]: e.target.checked })}
+                      className="rounded border-slate-600 bg-slate-950 text-teal-500"
+                    />
+                    {label}
+                  </label>
+                ))}
+              </div>
+
               <button
-                className="mt-2 text-sm underline"
-                onClick={() =>
-                  navigator.clipboard.writeText(
-                    JSON.stringify(errorInfo.diagnostics)
-                  )
-                }
+                onClick={saveConfig}
+                disabled={busy === 'save-config'}
+                className="w-full bg-teal-500 hover:bg-teal-400 text-slate-950 font-semibold text-xs py-2.5 px-4 rounded-lg flex items-center justify-center gap-2"
               >
-                Copy diagnostics
+                <Save className="h-4 w-4" />
+                {busy === 'save-config' ? 'Saving...' : 'Save Configuration to SQLite'}
               </button>
+            </div>
+          </section>
+        )}
+
+        {/* TAB: STUDIO */}
+        {activeTab === 'studio' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <aside className="lg:col-span-4 space-y-4">
+              <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  Book Projects ({projects.length})
+                </h2>
+                <div className="space-y-2 max-h-64 overflow-y-auto">
+                  {projects.length === 0 && (
+                    <p className="text-xs text-slate-500">
+                      No books yet. Create one below to start the stage-gated Qwen pipeline.
+                    </p>
+                  )}
+                  {projects.map((p) => (
+                    <button
+                      key={p.id}
+                      onClick={() => setSelectedId(p.id)}
+                      className={`w-full text-left p-3 rounded-lg border transition-colors ${
+                        selectedId === p.id
+                          ? 'bg-teal-500/10 border-teal-500/50 text-white'
+                          : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="text-sm font-medium truncate">{p.title}</div>
+                      <div className="text-[11px] text-slate-400 mt-1 flex justify-between font-mono">
+                        <span>
+                          {p.beats_committed || 0}/{p.beats_total || p.target_beats} beats
+                        </span>
+                        <span>{(p.total_words || 0).toLocaleString()} w</span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <form
+                onSubmit={createBook}
+                className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3"
+              >
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  New Book Project
+                </h2>
+                <input
+                  value={newTitle}
+                  onChange={(e) => setNewTitle(e.target.value)}
+                  placeholder="Book Title"
+                  required
+                  className="w-full bg-slate-950 border border-slate-700 rounded-md px-3 py-2 text-xs text-white"
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    value={newGenre}
+                    onChange={(e) => setNewGenre(e.target.value)}
+                    placeholder="Genre"
+                    className="bg-slate-950 border border-slate-700 rounded-md px-3 py-2 text-xs text-white"
+                  />
+                  <input
+                    type="number"
+                    min={150}
+                    max={250}
+                    value={newTargetBeats}
+                    onChange={(e) => setNewTargetBeats(Number(e.target.value))}
+                    title="Target Beats (150-250)"
+                    className="bg-slate-950 border border-slate-700 rounded-md px-3 py-2 text-xs text-white font-mono"
+                  />
+                </div>
+                <textarea
+                  value={newBrief}
+                  onChange={(e) => setNewBrief(e.target.value)}
+                  placeholder="Book premise, argument arc, or plot brief (min 10 chars)..."
+                  rows={3}
+                  required
+                  className="w-full bg-slate-950 border border-slate-700 rounded-md px-3 py-2 text-xs text-white"
+                />
+                <textarea
+                  value={newStyleGuide}
+                  onChange={(e) => setNewStyleGuide(e.target.value)}
+                  placeholder="Voice & Style Constraints"
+                  rows={2}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-md px-3 py-2 text-xs text-white"
+                />
+                <button
+                  type="submit"
+                  disabled={busy === 'create-book'}
+                  className="w-full bg-teal-500 hover:bg-teal-400 text-slate-950 font-semibold text-xs py-2 rounded-lg flex items-center justify-center gap-1.5"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  {busy === 'create-book' ? 'Creating...' : 'Create Book'}
+                </button>
+              </form>
+            </aside>
+
+            <div className="lg:col-span-8 space-y-4">
+              {!project ? (
+                <div className="bg-slate-900 border border-slate-800 rounded-xl p-10 text-center text-sm text-slate-400">
+                  Select or create a book project on the left to unlock the sequential Qwen stage gates.
+                </div>
+              ) : (
+                <>
+                  <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h2 className="text-lg font-semibold text-white">{project.title}</h2>
+                        <p className="text-xs text-slate-400">
+                          {project.target_beats} beats · ≥{project.min_words} words/beat floor ·{' '}
+                          {project.prose_anchor_words}-word verbatim anchor
+                        </p>
+                      </div>
+                      <a
+                        href={`${API_BASE}/books/${project.id}/export`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-xs px-3 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 flex items-center gap-1.5"
+                      >
+                        <Download className="h-3.5 w-3.5" /> Export Markdown
+                      </a>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      {STAGES.map((st, idx) => {
+                        const passed = passedSet.has(st)
+                        const prevPassed = idx === 0 || passedSet.has(STAGES[idx - 1])
+                        return (
+                          <div
+                            key={st}
+                            className={`p-3 rounded-lg border ${
+                              passed
+                                ? 'bg-emerald-950/40 border-emerald-700/60'
+                                : prevPassed
+                                  ? 'bg-slate-950 border-teal-500/40'
+                                  : 'bg-slate-950/60 border-slate-800 opacity-60'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between mb-2">
+                              <span className="text-[11px] font-mono uppercase text-slate-300">
+                                {idx + 1}. {st}
+                              </span>
+                              {passed ? (
+                                <Unlock className="h-3.5 w-3.5 text-emerald-400" />
+                              ) : (
+                                <Lock className="h-3.5 w-3.5 text-slate-500" />
+                              )}
+                            </div>
+                            {st === 'concept' && (
+                              <button
+                                onClick={() => runStage('concept')}
+                                disabled={Boolean(busy)}
+                                className="w-full text-xs py-1.5 rounded bg-teal-500 hover:bg-teal-400 text-slate-950 font-semibold"
+                              >
+                                {busy === 'stage-concept' ? 'Running...' : passed ? 'Re-run Concept' : 'Run Concept'}
+                              </button>
+                            )}
+                            {st === 'outline' && (
+                              <button
+                                onClick={() => runStage('outline')}
+                                disabled={Boolean(busy)}
+                                className="w-full text-xs py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-white font-medium border border-slate-700"
+                              >
+                                {busy === 'stage-outline' ? 'Running...' : 'Run Outline'}
+                              </button>
+                            )}
+                            {st === 'beat_plan' && (
+                              <button
+                                onClick={() => runStage('beat-plan')}
+                                disabled={Boolean(busy)}
+                                className="w-full text-xs py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-white font-medium border border-slate-700"
+                              >
+                                {busy === 'stage-beat-plan'
+                                  ? 'Chunking...'
+                                  : `Plan ${project.target_beats} Beats`}
+                              </button>
+                            )}
+                            {st === 'beat_draft' && (
+                              <button
+                                onClick={() => draftBeat()}
+                                disabled={Boolean(busy)}
+                                className="w-full text-xs py-1.5 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold"
+                              >
+                                {busy === 'draft-next' ? 'Drafting...' : 'Draft Next Beat'}
+                              </button>
+                            )}
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+                    <div className="md:col-span-5 bg-slate-900 border border-slate-800 rounded-xl p-4">
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-3">
+                        Beats ({beats.length})
+                      </h3>
+                      <div className="space-y-1.5 max-h-[460px] overflow-y-auto pr-1">
+                        {beats.length === 0 && (
+                          <p className="text-xs text-slate-500">
+                            Pass Concept → Outline → Plan Beats to generate 150–250 beats.
+                          </p>
+                        )}
+                        {beats.map((b) => (
+                          <button
+                            key={b.beat_index}
+                            onClick={() => setSelectedBeatIdx(b.beat_index)}
+                            className={`w-full text-left p-2.5 rounded-lg border text-xs transition-colors ${
+                              activeBeat?.beat_index === b.beat_index
+                                ? 'bg-teal-500/10 border-teal-500/50 text-white'
+                                : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono text-[11px] text-teal-400">
+                                #{b.beat_index} Ch.{b.chapter_number} {b.is_final ? '(FINAL)' : ''}
+                              </span>
+                              <span
+                                className={`text-[10px] px-1.5 py-0.5 rounded font-mono ${
+                                  b.status === 'committed'
+                                    ? 'bg-emerald-500/15 text-emerald-300'
+                                    : b.status === 'failed'
+                                      ? 'bg-rose-500/15 text-rose-300'
+                                      : 'bg-slate-800 text-slate-400'
+                                }`}
+                              >
+                                {b.status} · {b.word_count}w
+                              </span>
+                            </div>
+                            <div className="truncate mt-1 text-slate-200">{b.title}</div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="md:col-span-7 bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+                      {activeBeat ? (
+                        <>
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <h3 className="text-sm font-semibold text-white">
+                                Beat #{activeBeat.beat_index}: {activeBeat.title}
+                              </h3>
+                              <p className="text-xs text-slate-400 mt-0.5">
+                                {activeBeat.objective}
+                              </p>
+                            </div>
+                            <button
+                              onClick={() => draftBeat(activeBeat.beat_index)}
+                              disabled={Boolean(busy)}
+                              className="shrink-0 text-xs px-3 py-1.5 rounded bg-teal-500 hover:bg-teal-400 text-slate-950 font-semibold"
+                            >
+                              {busy === `draft-${activeBeat.beat_index}`
+                                ? 'Drafting...'
+                                : activeBeat.status === 'committed'
+                                  ? 'Re-Draft Beat'
+                                  : 'Draft Beat'}
+                            </button>
+                          </div>
+
+                          <div className="flex flex-wrap gap-3 text-[11px] font-mono text-slate-400">
+                            <span>Floor: ≥{project.min_words}w</span>
+                            <span>Actual: {activeBeat.word_count}w</span>
+                            <span>Attempts: {activeBeat.attempts}</span>
+                            <span>
+                              Wrap-up: {activeBeat.is_final ? 'Allowed (Final Beat)' : 'FORBIDDEN'}
+                            </span>
+                          </div>
+
+                          {activeBeat.lint_report?.violations &&
+                            activeBeat.lint_report.violations.length > 0 && (
+                              <div className="bg-rose-950/50 border border-rose-800/60 rounded-lg p-3 space-y-1">
+                                <p className="text-xs font-semibold text-rose-300">
+                                  Last Anti-LLM Style Gate Violations:
+                                </p>
+                                {activeBeat.lint_report.violations.map((v, i) => (
+                                  <p key={i} className="text-xs text-rose-200 font-mono">
+                                    [{v.code}] {v.message}
+                                  </p>
+                                ))}
+                              </div>
+                            )}
+
+                          <div className="bg-slate-950 border border-slate-800 rounded-lg p-4 max-h-[360px] overflow-y-auto text-sm leading-relaxed text-slate-200 whitespace-pre-wrap font-serif">
+                            {activeBeat.prose ||
+                              'Not drafted yet. Click "Draft Beat" to generate with Rolling State Ledger + Verbatim Prose Anchor + Anti-LLM Style Gate.'}
+                          </div>
+                        </>
+                      ) : (
+                        <p className="text-xs text-slate-500">No beat selected yet.</p>
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB: ROLLING STATE LEDGER & PROSE ANCHOR */}
+        {activeTab === 'ledger' && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+              <h2 className="text-sm font-semibold text-white">
+                SQLite Rolling State Ledger (Locked Continuity)
+              </h2>
+
+              {project ? (
+                <>
+                  <form onSubmit={addLedgerEntry} className="space-y-2.5">
+                    <div className="grid grid-cols-3 gap-2">
+                      <select
+                        value={ledgerCat}
+                        onChange={(e) => setLedgerCat(e.target.value)}
+                        className="bg-slate-950 border border-slate-700 rounded-md px-2.5 py-2 text-xs text-white"
+                      >
+                        {LEDGER_CATEGORIES.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        value={ledgerKey}
+                        onChange={(e) => setLedgerKey(e.target.value)}
+                        placeholder="Locked Term / Fact Key"
+                        required
+                        className="col-span-2 bg-slate-950 border border-slate-700 rounded-md px-2.5 py-2 text-xs text-white"
+                      />
+                    </div>
+                    <input
+                      value={ledgerDep}
+                      onChange={(e) => setLedgerDep(e.target.value)}
+                      placeholder="Depends on (optional beat / premise key)"
+                      className="w-full bg-slate-950 border border-slate-700 rounded-md px-2.5 py-2 text-xs text-white"
+                    />
+                    <textarea
+                      value={ledgerVal}
+                      onChange={(e) => setLedgerVal(e.target.value)}
+                      placeholder="Exact definition, timeline anchor, or argument dependency that Qwen must never contradict..."
+                      rows={2}
+                      required
+                      className="w-full bg-slate-950 border border-slate-700 rounded-md px-2.5 py-2 text-xs text-white"
+                    />
+                    <button
+                      type="submit"
+                      disabled={busy === 'add-ledger'}
+                      className="bg-teal-500 hover:bg-teal-400 text-slate-950 font-semibold text-xs px-4 py-2 rounded-md"
+                    >
+                      Lock Into SQLite Ledger
+                    </button>
+                  </form>
+
+                  <div className="space-y-2 max-h-96 overflow-y-auto pt-2">
+                    {ledger.length === 0 && (
+                      <p className="text-xs text-slate-500">
+                        No locked entries yet. Add definitions, timeline events, or argument dependencies above.
+                      </p>
+                    )}
+                    {ledger.map((item) => (
+                      <div
+                        key={item.id}
+                        className="p-3 bg-slate-950 border border-slate-800 rounded-lg flex items-start justify-between gap-3"
+                      >
+                        <div className="text-xs">
+                          <span className="font-mono text-teal-400 uppercase text-[10px]">
+                            [{item.category}]
+                          </span>{' '}
+                          <span className="font-semibold text-white">{item.entry_key}</span>
+                          {item.depends_on && (
+                            <span className="ml-2 text-[10px] font-mono text-slate-400">
+                              depends: {item.depends_on}
+                            </span>
+                          )}
+                          <p className="text-slate-300 mt-1">{item.entry_value}</p>
+                        </div>
+                        <button
+                          onClick={() => deleteLedgerEntry(item.id)}
+                          className="text-slate-500 hover:text-rose-400 p-1"
+                          title="Delete ledger entry"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <p className="text-xs text-slate-500">Select a book project first.</p>
+              )}
+            </div>
+
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-white">
+                  Verbatim Prose Anchor (~{project?.prose_anchor_words || 1500} words)
+                </h2>
+                <span className="text-xs font-mono text-teal-400">
+                  {detail?.prose_anchor_word_count || 0} words active
+                </span>
+              </div>
+              <p className="text-xs text-slate-400">
+                Fed verbatim (never summarized) into local Qwen before drafting the next beat so cadence and continuity stay intact.
+              </p>
+              <div className="bg-slate-950 border border-slate-800 rounded-lg p-4 max-h-[460px] overflow-y-auto text-xs leading-relaxed text-slate-300 whitespace-pre-wrap font-serif">
+                {detail?.prose_anchor_preview ||
+                  'No committed beats yet. Once Beat #1 passes the Anti-LLM Style Gate, its verbatim prose appears here.'}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB: LIVE ANTI-LLM STYLE GATE INSPECTOR */}
+        {activeTab === 'lint' && (
+          <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+            <h2 className="text-sm font-semibold text-white">
+              Deterministic Anti-LLM Style Gate Linter (Instant Python Check)
+            </h2>
+            <textarea
+              value={lintSample}
+              onChange={(e) => setLintSample(e.target.value)}
+              rows={8}
+              placeholder="Paste any beat prose here to test it against the active Python Anti-LLM Style Gate..."
+              className="w-full bg-slate-950 border border-slate-700 rounded-lg p-3 text-xs text-slate-100 font-serif"
+            />
+            <div className="flex items-center justify-between gap-3">
+              <label className="flex items-center gap-2 text-xs text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={lintIsFinal}
+                  onChange={(e) => setLintIsFinal(e.target.checked)}
+                />
+                Treat as final beat (allows earned concluding closure)
+              </label>
+              <button
+                onClick={runStyleLintTest}
+                disabled={!project || !lintSample.trim() || busy === 'lint-test'}
+                className="bg-teal-500 hover:bg-teal-400 disabled:opacity-50 text-slate-950 font-semibold text-xs px-4 py-2 rounded-md"
+              >
+                Run Style Gate Linter
+              </button>
+            </div>
+
+            {lintResult && (
+              <div
+                className={`p-4 rounded-lg border ${
+                  lintResult.passed
+                    ? 'bg-emerald-950/40 border-emerald-700/60'
+                    : 'bg-rose-950/40 border-rose-700/60'
+                }`}
+              >
+                <div className="text-sm font-semibold mb-2">
+                  {lintResult.passed ? 'PASSED Style Gate' : 'REJECTED by Style Gate'} —{' '}
+                  {lintResult.word_count} words
+                </div>
+                {lintResult.violations.length > 0 && (
+                  <ul className="space-y-1 text-xs font-mono text-rose-200">
+                    {lintResult.violations.map((v, i) => (
+                      <li key={i}>
+                        [{v.code}] {v.message}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
             )}
           </div>
         )}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-          {/* Input Panel */}
-          <div className="lg:col-span-1">
-            <div className="bg-snow rounded-xl shadow-[0_6px_20px_rgba(27,37,89,0.08)] p-6 space-y-4 h-full lg:min-h-[600px] flex flex-col">
-              <h2 className="font-serif text-xl mb-4">Book Configuration</h2>
-              
-              <div className="flex-1 space-y-4">
-              
-              <div>
-                <label className="block text-sm font-medium mb-2 text-slate">
-                  Book Brief
-                </label>
-                <textarea
-                  value={brief}
-                  onChange={(e) => setBrief(e.target.value)}
-                  className="w-full h-32 px-3 py-2 border border-slate rounded-lg resize-none bg-parchment focus:ring-2 focus:ring-teal focus:border-transparent"
-                  placeholder="Describe your book idea..."
-                  disabled={isGenerating}
-                />
-              </div>
-              
-              {bookEstimate && (
-                <div className="bg-amber-50 border border-amber-200 rounded-lg p-3">
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-sm font-medium text-amber-900">Estimated Cost</span>
-                    <span className="text-lg font-bold text-amber-900">
-                      ${bookEstimate.estimated_usd.toFixed(2)}
-                    </span>
-                  </div>
-                  <div className="text-xs text-amber-700 space-y-1">
-                    <div>Chapters: ${bookEstimate.breakdown.chapters?.toFixed(2) || '0.00'}</div>
-                    <div>Outline: ${bookEstimate.breakdown.outline?.toFixed(2) || '0.00'}</div>
-                    <div>Editing: ${bookEstimate.breakdown.editing?.toFixed(2) || '0.00'}</div>
-                  </div>
-                </div>
-              )}
-              
-              <div>
-                <label className="block text-sm font-medium mb-2 text-slate">
-                  Style Guide (Optional)
-                </label>
-                <textarea
-                  value={styleGuide}
-                  onChange={(e) => setStyleGuide(e.target.value)}
-                  className="w-full h-20 px-3 py-2 border border-slate rounded-lg resize-none bg-parchment focus:ring-2 focus:ring-teal focus:border-transparent"
-                  placeholder="Writing style preferences..."
-                  disabled={isGenerating}
-                />
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium mb-2 text-slate">
-                  Model
-                </label>
-                <select
-                  value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate rounded-lg bg-parchment focus:ring-2 focus:ring-teal focus:border-transparent"
-                  disabled={isGenerating}
-                >
-                  <option value="qwen3:4b">Qwen 3 4B (Default · Local)</option>
-                  <option value="qwen3:8b">Qwen 3 8B (Local)</option>
-                  <option value="qwen3:14b">Qwen 3 14B (Local)</option>
-                  <option value="qwen2.5:7b">Qwen 2.5 7B (Local)</option>
-                  <option value="qwen2.5:14b">Qwen 2.5 14B (Local)</option>
-                  <option value="qwen2.5:32b">Qwen 2.5 32B (Local)</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium mb-2 text-slate">
-                  Target Chapters
-                </label>
-                <input
-                  type="number"
-                  value={targetChapters}
-                  onChange={(e) => setTargetChapters(parseInt(e.target.value) || 10)}
-                  min="1"
-                  max="50"
-                  className="w-full px-3 py-2 border border-slate rounded-lg bg-parchment focus:ring-2 focus:ring-teal focus:border-transparent"
-                  disabled={isGenerating}
-                />
-              </div>
-              </div>
-
-              <div className="space-y-4">
-              <button
-                onClick={startOutlineGeneration}
-                disabled={!brief.trim() || isGenerating}
-                className="w-full py-3 px-4 text-snow rounded-[14px] font-medium bg-gradient-to-r from-indigo to-teal hover:from-indigo/90 hover:to-teal/90 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
-              >
-                {isGenerating ? (
-                  <>
-                    <Loader2 className="h-5 w-5 animate-spin" />
-                    Generating...
-                  </>
-                ) : (
-                  <>
-                    <Zap className="h-5 w-5" />
-                    Generate Outline
-                  </>
-                )}
-              </button>
-
-              {progress > 0 && progress < 100 && (
-                <div className="w-full bg-slate/20 rounded-full h-2">
-                  <div
-                    className="bg-gradient-to-r from-indigo to-teal h-2 rounded-full transition-all duration-300"
-                    style={{ width: `${progress}%` }}
-                  />
-                </div>
-              )}
-              </div>
-            </div>
-          </div>
-
-          {/* Output Panel */}
-          <div className="lg:col-span-2">
-            <div className="bg-snow rounded-xl shadow-[0_6px_20px_rgba(27,37,89,0.08)] p-6 h-full lg:min-h-[600px] flex flex-col">
-              <h2 className="font-serif text-xl mb-4">Generated Content</h2>
-              
-              <div className="flex-1 overflow-y-auto space-y-4 px-2">
-                {messages.map((message: Message) => (
-                  <div
-                    key={message.id}
-                    className={`${
-                      message.role === 'user'
-                        ? 'ml-auto bg-teal/10 dark:bg-teal/20'
-                        : message.role === 'assistant'
-                        ? 'mr-auto bg-snow dark:bg-slate'
-                        : 'mx-auto bg-gold/20 dark:bg-gold/30'
-                    } rounded-lg p-4 max-w-[90%]`}
-                  >
-                    <div className="text-xs text-slate mb-1">
-                      {message.role === 'user' ? 'You' : message.role === 'assistant' ? 'AI' : 'System'}
-                    </div>
-                    <div className="prose prose-sm dark:prose-invert max-w-none">
-                      {message.content || streamedContent}
-                    </div>
-                  </div>
-                ))}
-
-                {isGenerating && streamedContent && (
-                  <div className="mr-auto bg-snow rounded-lg p-4 max-w-[90%]">
-                    <div className="text-xs text-slate mb-1">AI</div>
-                    <div className="prose prose-sm dark:prose-invert max-w-none whitespace-pre-wrap">
-                      {streamedContent}
-                      <span className="inline-block w-2 h-4 ml-1 bg-teal animate-pulse" />
-                    </div>
-                  </div>
-                )}
-                
-                <div ref={scrollRef} />
-              </div>
-            </div>
-          </div>
-        </div>
       </main>
-      <footer className="bg-indigo text-snow text-center text-sm py-4">
-        © 2025 book.ai •{' '}
-        <a
-          href="https://github.com/cheesejaguar/book.ai/blob/main/LICENSE"
-          className="underline"
-        >
-          MIT License
-        </a>{' '}
-        •{' '}
-        <a
-          href="https://github.com/cheesejaguar/book.ai"
-          className="underline"
-        >
-          GitHub Repository
-        </a>
-      </footer>
     </div>
   )
 }

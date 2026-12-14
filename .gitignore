@@ -345,3 +345,8 @@ report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 !frontend/lib/
 !frontend/lib/**
 oauth-secret-backup-*.yaml
+
+# Local Qwen Book Studio SQLite DB
+data/*.db
+data/*.db-wal
+data/*.db-shm

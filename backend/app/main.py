@@ -20,7 +20,7 @@ from .errors import ErrorCode, api_error
 from .logging import clear_request_context, parse_trace_context, set_request_context, setup_logging
 from .metrics import MetricsTracker, metrics_router
 from .qwen_controller import ControllerPolicyError, qwen_controller
-from .routers import auth, controller, outline, usage
+from .routers import auth, books, controller, outline, studio_ui, usage
 from .security import create_access_token
 
 # Configure structured logging early
@@ -35,26 +35,30 @@ async def lifespan(app: FastAPI):
     # Startup
     logger.info("Starting book.ai backend...")
 
-    # Check OAuth configuration
-    google_client_id = os.getenv("GOOGLE_CLIENT_ID", "")
-    google_client_secret = os.getenv("GOOGLE_CLIENT_SECRET", "")
-    if not google_client_id or not google_client_secret:
-        logger.warning(
-            "Google OAuth credentials not configured. Authentication will not work. "
-            "Please set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET environment variables. "
-            "See docs/oauth-fix-guide.md for setup instructions."
-        )
-
-    await init_db()
-    await cache.connect()
-    logger.info("Database and cache connected")
+    # Local-first SQLite ledger + Qwen controller are loaded automatically on boot.
+    # Optional Postgres/Redis are connected best-effort without blocking local studio startup.
+    try:
+        await init_db()
+    except Exception as exc:
+        logger.warning(f"Optional Postgres skipped (SQLite Book Studio active): {exc}")
+    try:
+        await cache.connect()
+    except Exception as exc:
+        logger.warning(f"Optional Redis skipped (local mode active): {exc}")
+    logger.info("Local Qwen Book Studio controller ready (model=%s)", qwen_controller.policy.default_model)
 
     yield
 
     # Shutdown
     logger.info("Shutting down book.ai backend...")
-    await cache.disconnect()
-    await close_db()
+    try:
+        await cache.disconnect()
+    except Exception:
+        pass
+    try:
+        await close_db()
+    except Exception:
+        pass
     logger.info("Cleanup complete")
 
 
@@ -345,16 +349,21 @@ app.include_router(metrics_router, prefix="/api", tags=["metrics"])
 app.include_router(outline.router, prefix="/api/v1", tags=["outline"])
 app.include_router(usage.router, prefix="/api/v1", tags=["usage"])
 app.include_router(controller.router, prefix="/api/v1", tags=["controller"])
+app.include_router(books.router, prefix="/api/v1", tags=["books"])
+app.include_router(studio_ui.router, tags=["studio"])
 
 
 # Root endpoint
 @app.get("/")
 async def root():
-    """Root endpoint with API information"""
+    """Root endpoint with API & built-in Qwen Studio UI links"""
     return {
-        "name": "book.ai",
-        "version": "0.1.0",
-        "description": "AI-powered book writing system",
+        "name": "Qwen Book Studio",
+        "version": "0.2.0",
+        "description": "100% local Qwen book writing system with sequential stage gates, 150-250 beat chunking, SQLite rolling ledger, verbatim prose anchor, and anti-LLM style gate",
+        "studio_ui": "/studio",
+        "controller": "/api/v1/controller/status",
+        "books": "/api/v1/books",
         "docs": "/docs",
         "health": "/healthz",
         "metrics": "/api/metrics",

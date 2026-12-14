@@ -144,7 +144,7 @@ class BookWritingAgents:
             "5. Output complete chapter text in markdown format"
         )
         res = await self.controller.generate(
-            stage=BookStage.CHAPTER_DRAFT,
+            stage=BookStage.BEAT_DRAFT,
             prompt=prompt,
             model=self.model,
             session_id=self.session_id,

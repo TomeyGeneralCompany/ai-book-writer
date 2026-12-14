@@ -1,28 +1,46 @@
-"""Controller inspection and kill-switch endpoints for local Qwen governance."""
+"""UI-Configurable Qwen Controller & Kill-Switch Endpoints (zero terminal commands required)."""
 
 from typing import Any, Dict
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter
 
 from ..qwen_controller import qwen_controller
-from ..security import TokenData, get_current_user
 
 router = APIRouter(prefix="/controller", tags=["controller"])
 
 
 @router.get("/status")
 async def get_controller_status() -> Dict[str, Any]:
-    """Return active Qwen model allowlist, stage caps, rate/budget usage, and recent audit trail."""
+    """Return active Qwen allowlist, stage gates, live limits, UI config, and recent audit trail."""
     return qwen_controller.status()
 
 
+@router.get("/config")
+async def get_controller_config() -> Dict[str, Any]:
+    """Return persisted UI-editable Qwen controller, beat-chunking, and Anti-LLM Style Gate config."""
+    return {"ok": True, "config": qwen_controller.get_config()}
+
+
+@router.post("/config")
+async def save_controller_config(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Validate, persist to SQLite, and live-apply Qwen controller & gate settings from the UI."""
+    updated = qwen_controller.update_config(payload or {})
+    return {"ok": True, "config": updated, "status": qwen_controller.status()}
+
+
+@router.get("/models")
+async def list_local_models() -> Dict[str, Any]:
+    """Discover installed local Qwen models from Ollama (/api/tags) for the UI dropdown."""
+    return await qwen_controller.list_local_qwen_models()
+
+
 @router.post("/pause")
-async def pause_controller(user: TokenData = Depends(get_current_user)) -> Dict[str, Any]:
+async def pause_controller() -> Dict[str, Any]:
     """Engage emergency kill-switch to halt all local Qwen inference immediately."""
-    return qwen_controller.pause(reason=f"Paused by user {user.user_id}")
+    return qwen_controller.pause(reason="Paused from Web UI")
 
 
 @router.post("/resume")
-async def resume_controller(user: TokenData = Depends(get_current_user)) -> Dict[str, Any]:
+async def resume_controller() -> Dict[str, Any]:
     """Release emergency kill-switch and resume local Qwen inference."""
     return qwen_controller.resume()

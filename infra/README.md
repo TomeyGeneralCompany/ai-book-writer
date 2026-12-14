@@ -112,9 +112,6 @@ POSTGRES_PASSWORD=secure_password
 DATABASE_URL=postgresql+asyncpg://user:pass@host:5432/db
 
 # LLM APIs
-ANTHROPIC_API_KEY=sk-ant-...
-OPENAI_API_KEY=sk-...
-GOOGLE_API_KEY=...
 
 # Security
 JWT_SECRET=secure_jwt_secret
@@ -246,4 +243,4 @@ docker network inspect infra_frontend
 4. **Application**: Monitor metrics and adjust resource limits
 5. **Scaling**: Use Docker Compose scaling or migrate to Kubernetes HPA
 
-For more detailed information, see the main project documentation in the root `CLAUDE.md` file.
+For more detailed information, see the main project documentation in the root `README.md` file.

@@ -106,14 +106,11 @@ services:
       JWT_EXPIRATION_HOURS: ${JWT_EXPIRATION_HOURS:-1}
       
       # LLM API Keys
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
-      OPENAI_API_KEY: ${OPENAI_API_KEY}
-      GOOGLE_API_KEY: ${GOOGLE_API_KEY}
+      QWEN_MODEL: ${QWEN_MODEL:-qwen3:8b}
+      OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+      QWEN_ENFORCE_STAGE_GATES: ${QWEN_ENFORCE_STAGE_GATES:-true}
       
       # Model Configuration
-      PRIMARY_MODEL: ${PRIMARY_MODEL:-gpt-5}
-      SECONDARY_MODEL: ${SECONDARY_MODEL:-claude-sonnet-4-20250514}
-      OVERFLOW_MODEL: ${OVERFLOW_MODEL:-gemini-2.5-pro}
       
       # Cost Controls
       MONTHLY_BUDGET_USD: ${MONTHLY_BUDGET_USD:-500}
