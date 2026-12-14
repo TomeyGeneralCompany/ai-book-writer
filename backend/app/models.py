@@ -109,7 +109,7 @@ class Cost(Base):
     id = Column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     session_id = Column(PGUUID(as_uuid=True), ForeignKey("sessions.id"), nullable=False)
     agent = Column(Text, nullable=False)  # writer, editor, etc.
-    model = Column(Text)  # gpt-5, claude-sonnet-4-20250514, gemini-2.5-pro, etc.
+    model = Column(Text)  # qwen3:4b, qwen3:8b, qwen2.5:7b, etc. (local Qwen only)
     prompt_tokens = Column(Integer, default=0)
     completion_tokens = Column(Integer, default=0)
     usd = Column(Numeric(10, 6), default=0)

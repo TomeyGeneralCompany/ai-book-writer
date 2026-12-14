@@ -326,9 +326,9 @@ jobs:
       if: steps.check-gcp.outputs.has_credentials == 'true'
       env:
         USE_GKE_GCLOUD_AUTH_PLUGIN: 'True'
-        ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-        OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-        GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+        QWEN_MODEL: qwen3:4b
+        QWEN_OLLAMA_URL: http://127.0.0.1:11434
+        QWEN_MAX_CONCURRENT: '1'
         GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
         GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
         GOOGLE_OAUTH_REDIRECT_URI: ${{ secrets.GOOGLE_OAUTH_REDIRECT_URI }}

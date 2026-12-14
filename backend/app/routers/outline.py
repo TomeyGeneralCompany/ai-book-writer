@@ -9,7 +9,7 @@ from typing import AsyncIterator, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response, status
-from litellm import acompletion
+from ..qwen_controller import BookStage, ControllerPolicyError, qwen_controller, validate_qwen_model
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
@@ -66,7 +66,7 @@ async def event_generator(
         MetricsTracker.track_cache(hit=False, cache_type="outline")
 
         # Create outline generation prompt
-        agents = BookWritingAgents(model=model)
+        agents = BookWritingAgents(model=model, controller=qwen_controller, session_id=str(session.id))
 
         # First, generate concepts
         yield {
@@ -108,13 +108,13 @@ Provide a comprehensive outline with:
 
 Format as structured markdown."""
 
-            # Stream tokens from LLM
-            stream = await acompletion(
+            # Stream tokens from local Qwen under deterministic OUTLINE controller stage
+            stream = qwen_controller.stream_generate(
+                stage=BookStage.OUTLINE,
+                prompt=prompt,
                 model=model,
-                messages=[{"role": "user", "content": prompt}],
-                stream=True,
+                session_id=str(session.id),
                 max_tokens=4096,
-                temperature=0.7,
             )
 
             buffer = []
@@ -124,9 +124,7 @@ Format as structured markdown."""
                 if await request.is_disconnected():
                     break
 
-                choice = chunk.get("choices", [{}])[0]
-                delta = choice.get("delta", {})
-                content = delta.get("content", "")
+                content = str(chunk.get("content") or "")
 
                 if content:
                     tokens_emitted += 1
@@ -226,6 +224,15 @@ Format as structured markdown."""
             ),
         }
 
+    except ControllerPolicyError as e:
+        MetricsTracker.track_model_error(model, e.code)
+        err_response = api_error(
+            e.code,
+            str(e),
+            hint="Inspect /api/v1/controller/status or adjust controller limits/pause state.",
+            status=status.HTTP_403_FORBIDDEN,
+        )
+        yield {"event": "error", "data": bytes(err_response.body).decode()}
     except Exception as e:
         MetricsTracker.track_model_error(model, type(e).__name__)
         err_response = api_error(
@@ -261,6 +268,7 @@ async def stream_outline(
     style_guide: Optional[str] = None,
     genre: Optional[str] = None,
     target_chapters: int = 10,
+    model: Optional[str] = None,
     db: AsyncSession = Depends(get_db),
     user: TokenData = Depends(get_current_user),
     background_tasks: BackgroundTasks = BackgroundTasks(),
@@ -351,12 +359,24 @@ async def stream_outline(
         )
         return response
 
+    # Validate model against strict Qwen-only controller allowlist
+    try:
+        resolved_model = validate_qwen_model(model, policy=qwen_controller.policy)
+    except ControllerPolicyError as exc:
+        return api_error(
+            exc.code,
+            str(exc),
+            hint="Select a local Qwen model (e.g. qwen3:4b, qwen3:8b, qwen2.5:7b).",
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
     # Create outline request from query parameters
     outline_request = OutlineRequest(
         brief=brief,
         style_guide=style_guide,
         genre=genre,
         target_chapters=target_chapters,
+        model=resolved_model,  # type: ignore[arg-type]
     )
 
     # Create session

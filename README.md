@@ -1,3 +1,27 @@
+# AI Book Writer — Local Qwen + Deterministic Controller Edition
+
+> Cloned from `agruai/ai-book-writer` and refactored by **Tomey General Company** to run **100% on local Qwen models** (`qwen3:4b` default via Ollama or local OpenAI-compatible server) with **zero OpenAI / Anthropic / Gemini / CrewAI / LiteLLM cloud dependencies** and a strict **Deterministic Controller** governing every LLM step.
+
+## Qwen Controller Guardrails (`backend/app/qwen_controller.py`)
+
+- **Strict Qwen-Only Model Allowlist**: Only `qwen3:4b`, `qwen3:8b`, `qwen3:14b`, `qwen2.5:3b`, `qwen2.5:7b`, `qwen2.5:14b`, and `qwen2.5:32b` are allowed. Any GPT / Claude / Gemini / non-Qwen request is hard-blocked (`MODEL_NOT_ALLOWED`).
+- **Local-Only Endpoint Enforcement**: Refuses external/public inference URLs unless `QWEN_ALLOW_REMOTE_HOST=1` is explicitly configured.
+- **Deterministic Stage-Gating**: Every call must declare a `BookStage` (`concept`, `outline`, `chapter_draft`, `edit`, `continuity`), each with hard ceilings on `max_tokens`, `temperature`, `max_prompt_chars`, and a locked system contract forbidding tool execution or stage drift.
+- **Concurrency, Rate & Session Budgets**: Single-flight default (`QWEN_MAX_CONCURRENT=1`), sliding-window RPM cap (`QWEN_MAX_RPM=20`), per-session step cap (`QWEN_MAX_STEPS_PER_SESSION=50`), and per-session token budget (`QWEN_MAX_SESSION_TOKENS=120000`).
+- **Emergency Kill Switch & Live Audit API**: Pause/resume inference at runtime via `POST /api/v1/controller/pause`, `POST /api/v1/controller/resume`, or `QWEN_CONTROLLER_PAUSED=1`, and inspect live state + audit trail at `GET /api/v1/controller/status`.
+- **Automatic `<think>` Tag Sanitizer**: Strips Qwen3 internal `<think>...</think>` reasoning blocks cleanly from prose and JSON outputs (`QWEN_STRIP_THINK_TAGS=1`).
+
+## Quickstart (Local Qwen via Ollama)
+
+```bash
+ollama pull qwen3:4b
+cp .env.example .env
+# Start Ollama locally (http://127.0.0.1:11434), then start backend + frontend:
+docker compose -f infra/docker-compose.dev.yml up
+```
+
+---
+
 # book.ai - AI Book Writer System
 
 [![CI/CD Pipeline](https://github.com/cheesejaguar/book.ai/actions/workflows/ci.yml/badge.svg)](https://github.com/cheesejaguar/book.ai/actions/workflows/ci.yml)

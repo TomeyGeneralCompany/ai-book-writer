@@ -5,59 +5,19 @@ from typing import Any, Dict
 # Model pricing in USD per 1000 tokens
 # Based on public pricing as of 2024
 MODEL_PRICING: Dict[str, Dict[str, float]] = {
-    # OpenAI GPT models
-    "gpt-5": {
-        "prompt_per_1k": 0.015,
-        "completion_per_1k": 0.045,
-    },
-    "gpt-4-turbo": {
-        "prompt_per_1k": 0.01,
-        "completion_per_1k": 0.03,
-    },
-    "gpt-4": {
-        "prompt_per_1k": 0.03,
-        "completion_per_1k": 0.06,
-    },
-    "gpt-3.5-turbo": {
-        "prompt_per_1k": 0.0015,
-        "completion_per_1k": 0.002,
-    },
-    # Anthropic Claude models
-    "claude-sonnet-4-20250514": {
-        "prompt_per_1k": 0.003,
-        "completion_per_1k": 0.015,
-    },
-    "claude-3-sonnet-20240229": {
-        "prompt_per_1k": 0.003,
-        "completion_per_1k": 0.015,
-    },
-    "claude-3-opus-20240229": {
-        "prompt_per_1k": 0.015,
-        "completion_per_1k": 0.075,
-    },
-    "claude-3-haiku-20240307": {
-        "prompt_per_1k": 0.00025,
-        "completion_per_1k": 0.00125,
-    },
-    # Google Gemini models
-    "gemini-2.5-pro": {
-        "prompt_per_1k": 0.00035,
-        "completion_per_1k": 0.0014,
-    },
-    "gemini-1.5-pro": {
-        "prompt_per_1k": 0.00035,
-        "completion_per_1k": 0.0014,
-    },
-    "gemini-1.5-flash": {
-        "prompt_per_1k": 0.000075,
-        "completion_per_1k": 0.0003,
-    },
+    # Local Qwen models run on local hardware (Ollama / llama-server) at $0 API cost
+    "qwen3:4b": {"prompt_per_1k": 0.0, "completion_per_1k": 0.0},
+    "qwen3:8b": {"prompt_per_1k": 0.0, "completion_per_1k": 0.0},
+    "qwen3:14b": {"prompt_per_1k": 0.0, "completion_per_1k": 0.0},
+    "qwen2.5:3b": {"prompt_per_1k": 0.0, "completion_per_1k": 0.0},
+    "qwen2.5:7b": {"prompt_per_1k": 0.0, "completion_per_1k": 0.0},
+    "qwen2.5:14b": {"prompt_per_1k": 0.0, "completion_per_1k": 0.0},
+    "qwen2.5:32b": {"prompt_per_1k": 0.0, "completion_per_1k": 0.0},
 }
 
-# Default pricing for unknown models (conservative estimate)
 DEFAULT_PRICING = {
-    "prompt_per_1k": 0.01,
-    "completion_per_1k": 0.03,
+    "prompt_per_1k": 0.0,
+    "completion_per_1k": 0.0,
 }
 
 
@@ -70,7 +30,7 @@ def get_model_pricing(model: str) -> Dict[str, Any]:
     if model in MODEL_PRICING:
         return MODEL_PRICING[model]
 
-    # Partial match (e.g., "gpt-4-0125-preview" -> "gpt-4")
+    # Partial match (e.g., "qwen3:4b-q4" -> "qwen3:4b")
     for known_model, pricing in MODEL_PRICING.items():
         if known_model in model_lower:
             return pricing

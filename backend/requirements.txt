@@ -25,9 +25,6 @@ ecdsa>=0.19.1  # Fix for Minerva attack vulnerability
 prometheus-client==0.21.0
 
 # AI and LLM integration
-openai>=1.51.0,<1.57.0
-litellm>=1.49.0  # Update to latest to fix security vulnerabilities
-crewai==0.80.0
 
 # HTTP client and utilities
 httpx==0.28.0

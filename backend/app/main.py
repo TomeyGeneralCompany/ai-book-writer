@@ -7,7 +7,6 @@ import uuid
 from contextlib import asynccontextmanager
 from typing import Callable
 
-import litellm
 from fastapi import FastAPI, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -20,22 +19,14 @@ from .db import close_db, init_db
 from .errors import ErrorCode, api_error
 from .logging import clear_request_context, parse_trace_context, set_request_context, setup_logging
 from .metrics import MetricsTracker, metrics_router
-from .routers import auth, outline, usage
+from .qwen_controller import ControllerPolicyError, qwen_controller
+from .routers import auth, controller, outline, usage
 from .security import create_access_token
 
 # Configure structured logging early
 logger = setup_logging()
 
-# Configure LiteLLM
-# For LiteLLM 1.48.x, use string type for cache configuration
-litellm.cache = litellm.Cache(
-    type="redis",  # type: ignore[arg-type]
-    host=os.getenv("REDIS_HOST", "localhost"),
-    port=os.getenv("REDIS_PORT", "6379"),
-    db=int(os.getenv("REDIS_DB", "0")),
-)
-litellm.success_callback = ["prometheus"]
-litellm.failure_callback = ["prometheus"]
+# Local Qwen deterministic controller (zero external cloud LLM SDKs)
 
 
 @asynccontextmanager
@@ -161,6 +152,20 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
         },
     )
     return response
+
+
+@app.exception_handler(ControllerPolicyError)
+async def controller_policy_exception_handler(request: Request, exc: ControllerPolicyError):
+    """Handle Qwen deterministic controller policy blocks cleanly."""
+    MetricsTracker.track_api_request(
+        method=request.method, endpoint=request.url.path, status_code=status.HTTP_403_FORBIDDEN
+    )
+    return api_error(
+        exc.code,
+        str(exc),
+        hint="Check /api/v1/controller/status for active Qwen model, stage, rate, and pause limits.",
+        status=status.HTTP_403_FORBIDDEN,
+    )
 
 
 @app.exception_handler(Exception)
@@ -290,7 +295,14 @@ async def log_requests(request: Request, call_next: Callable) -> Response:
 @app.get("/healthz", tags=["health"])
 async def health_check():
     """Basic health check"""
-    return {"status": "healthy", "service": "book.ai"}
+    ctrl = qwen_controller.status()
+    return {
+        "status": "healthy",
+        "service": "book.ai-qwen",
+        "provider": ctrl["provider"],
+        "default_model": ctrl["default_model"],
+        "controller_paused": ctrl["paused"],
+    }
 
 
 @app.get("/readyz", tags=["health"])
@@ -332,6 +344,7 @@ app.include_router(auth.router, prefix="/auth", tags=["auth"])
 app.include_router(metrics_router, prefix="/api", tags=["metrics"])
 app.include_router(outline.router, prefix="/api/v1", tags=["outline"])
 app.include_router(usage.router, prefix="/api/v1", tags=["usage"])
+app.include_router(controller.router, prefix="/api/v1", tags=["controller"])
 
 
 # Root endpoint

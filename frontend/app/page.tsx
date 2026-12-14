@@ -22,7 +22,7 @@ export default function Home() {
   const [brief, setBrief] = useState('')
   const [styleGuide, setStyleGuide] = useState('')
   const [targetChapters, setTargetChapters] = useState(10)
-  const [model, setModel] = useState('gpt-5')
+  const [model, setModel] = useState('qwen3:4b')
   const [streamedContent, setStreamedContent] = useState('')
   const [authStatus, setAuthStatus] = useState<'checking' | 'success' | 'failed' | null>(null)
   const [authMessage, setAuthMessage] = useState<string | null>(null)
@@ -520,9 +520,12 @@ export default function Home() {
                   className="w-full px-3 py-2 border border-slate rounded-lg bg-parchment focus:ring-2 focus:ring-teal focus:border-transparent"
                   disabled={isGenerating}
                 >
-                  <option value="gpt-5">GPT-5 (Default)</option>
-                  <option value="claude-sonnet-4-20250514">Claude Sonnet 4</option>
-                  <option value="gemini-2.5-pro">Gemini 2.5 Pro</option>
+                  <option value="qwen3:4b">Qwen 3 4B (Default · Local)</option>
+                  <option value="qwen3:8b">Qwen 3 8B (Local)</option>
+                  <option value="qwen3:14b">Qwen 3 14B (Local)</option>
+                  <option value="qwen2.5:7b">Qwen 2.5 7B (Local)</option>
+                  <option value="qwen2.5:14b">Qwen 2.5 14B (Local)</option>
+                  <option value="qwen2.5:32b">Qwen 2.5 32B (Local)</option>
                 </select>
               </div>
 

@@ -52,7 +52,7 @@ class OutlineRequest(BaseModel):
     style_guide: Optional[str] = Field(None, max_length=5000)
     genre: Optional[str] = Field(None, max_length=50)
     target_chapters: int = Field(default=10, ge=1, le=50)
-    model: Literal["gpt-5", "claude-sonnet-4-20250514", "gemini-2.5-pro"] = "gpt-5"
+    model: Literal["qwen3:4b", "qwen3:8b", "qwen3:14b", "qwen2.5:3b", "qwen2.5:7b", "qwen2.5:14b", "qwen2.5:32b"] = "qwen3:4b"
 
 
 class ChapterDraftRequest(BaseModel):

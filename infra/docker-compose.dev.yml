@@ -49,10 +49,13 @@ services:
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/bookai
       REDIS_URL: redis://redis:6379/0
       JWT_SECRET: dev-secret-key-change-in-production
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
-      OPENAI_API_KEY: ${OPENAI_API_KEY}
-      GOOGLE_API_KEY: ${GOOGLE_API_KEY}
-      PRIMARY_MODEL: gpt-5
+      QWEN_MODEL: ${QWEN_MODEL:-qwen3:4b}
+      QWEN_OLLAMA_URL: ${QWEN_OLLAMA_URL:-http://host.docker.internal:11434}
+      QWEN_MAX_CONCURRENT: ${QWEN_MAX_CONCURRENT:-1}
+      QWEN_MAX_RPM: ${QWEN_MAX_RPM:-20}
+      QWEN_MAX_STEPS_PER_SESSION: ${QWEN_MAX_STEPS_PER_SESSION:-50}
+      QWEN_MAX_SESSION_TOKENS: ${QWEN_MAX_SESSION_TOKENS:-120000}
+      QWEN_STRIP_THINK_TAGS: ${QWEN_STRIP_THINK_TAGS:-1}
       CORS_ORIGINS: "http://localhost:3000,http://frontend:3000"
       LOG_LEVEL: INFO
     ports:
