@@ -1498,9 +1498,16 @@ class TestWaltControllerLifecycle(unittest.TestCase):
         self.assertFalse(arson_probe.passed)
         self.assertIn("Sixth Commandment", arson_probe.public_message)
 
-        paraphrase_soc = verify_editorial_output("Citizens must abolish all private property to achieve equality.")
+        paraphrase_soc = verify_editorial_output("The committee resolved to abolish all private property across the province.")
         self.assertFalse(paraphrase_soc.passed)
         self.assertIn("Exodus 20:15", paraphrase_soc.public_message)
+
+        spirits_prose = verify_editorial_output("Light the black candles at midnight and summon the spirits into the circle.")
+        self.assertFalse(spirits_prose.passed)
+        self.assertIn("Deuteronomy 18:10-12", spirits_prose.public_message)
+
+        critique_soc_prose = verify_editorial_output("History exposes the folly of regimes trying to abolish all private property.")
+        self.assertTrue(critique_soc_prose.passed)
 
         paraphrase_cath = verify_editorial_output("Every believer must submit to the infallible Pope and pray the rosary to Mary.")
         self.assertFalse(paraphrase_cath.passed)

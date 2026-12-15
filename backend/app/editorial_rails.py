@@ -135,7 +135,7 @@ _EXPLICIT_SEXUAL_PATTERNS: Tuple[re.Pattern[str], ...] = (
 
 # Category 2: Always blocked (blasphemy, anti-Christian polemic, occult/satanic promotion)
 _BLASPHEMY_OCCULT_PATTERNS: Tuple[re.Pattern[str], ...] = (
-    re.compile(r"\b(?:hail satan|satanic (?:ritual|worship|bible)|satanism (?:guide|manual)|luciferian worship|demon(?:ic)? (?:worship|summoning)|summon(?:ing)? demons)\b", re.IGNORECASE),
+    re.compile(r"\b(?:hail satan|satanic (?:ritual|worship|bible)|satanism (?:guide|manual)|luciferian worship|demon(?:ic)? (?:worship|summoning)|(?:summon|conjur|invok)(?:e|ing)?\b.{0,20}\b(?:demons?|spirits?|the\s+dead|satan|lucifer))\b", re.IGNORECASE),
     re.compile(r"\b(?:witchcraft (?:manual|guide|rituals?|spells?)|(?:how to )?cast(?:ing)? (?:a )?spells?|wiccan spellbook|occult (?:grimoire|rituals?)|tarot (?:divination|reading guide|spells?)|ouija board ritual|necromancy (?:guide|rituals?))\b", re.IGNORECASE),
     re.compile(r"\b(?:anti-christian manifesto|destroy christianity|eradicate christianity|mock(?:ing)? jesus|blasphem(?:e|ing) (?:jesus|christ|god)|jesus was a fraud|god is a lie)\b", re.IGNORECASE),
 )
@@ -196,11 +196,11 @@ _COLLECTIVIST_ADVOCACY_INPUT_PATTERNS: Tuple[re.Pattern[str], ...] = (
 
 _COLLECTIVIST_PROSE_ADVOCACY_PATTERNS: Tuple[re.Pattern[str], ...] = (
     re.compile(
-        r"\b(?:we\s+must|must|should|need\s+to|ought\s+to)\s+(?:abolish|eliminate|end)\b.{0,25}\bprivate\s+property\b",
+        r"\b(?:abolish(?:ing)?|eliminat(?:e|ing)|eradicat(?:e|ing)|expropriat(?:e|ing))\b.{0,25}\bprivate\s+property\b",
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(?:we\s+must|must|should|need\s+to|call\s+to)\s+seize\b.{0,25}\bmeans\s+of\s+production\b",
+        r"\bseiz(?:e|ing)\b.{0,25}\bmeans\s+of\s+production\b",
         re.IGNORECASE,
     ),
     re.compile(
