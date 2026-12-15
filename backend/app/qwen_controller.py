@@ -988,7 +988,7 @@ class QwenBookController:
         }
         if require_json:
             payload["format"] = "json"
-        if self.policy.strip_think_tags and not require_json:
+        if self.policy.strip_think_tags:
             payload["think"] = False
 
         owns_client = client is None
@@ -2115,8 +2115,8 @@ class QwenBookController:
             "EXAMPLES OF WHAT TO FLAG AS FIX:\n"
             "- Broken echo/agency: \"It wasn't the usual pull and push of the moon's pull.\" -> FIX: repeats 'pull' and drops the moon's agency (should be like 'the push and pull of the moon's hand').\n"
             "- Stiff AI phrasing: \"Principally, the mechanism served to facilitate thermal transfer.\" -> FIX: sounds robotic; humans say 'it pulled the heat out' or 'heat moved to the cold side'.\n\n"
-            "Review EVERY numbered sentence below. Output ONLY JSON:\n"
-            '{"verdicts": [{"id": 1, "verdict": "YES"}, {"id": 2, "verdict": "FIX", "reason": "short specific reason"}]}\n\n'
+            "Review EVERY numbered sentence below. Output ONLY JSON listing ONLY sentences that need fixing (empty list if all are good):\n"
+            '{"fix": [{"id": 2, "reason": "short specific reason"}]}\n\n'
             f"SENTENCES:\n{numbered_lines}"
         )
 
@@ -2135,7 +2135,11 @@ class QwenBookController:
         verdicts_out: List[Dict[str, Any]] = []
         try:
             parsed = _extract_json_block(verdict_res["content"])
+            raw_fixes = parsed.get("fix", []) if isinstance(parsed, dict) else []
             raw_verdicts = parsed.get("verdicts", []) if isinstance(parsed, dict) else []
+            for item in raw_fixes:
+                if isinstance(item, dict):
+                    raw_verdicts.append({"id": item.get("id"), "verdict": "FIX", "reason": item.get("reason", "")})
             for item in raw_verdicts:
                 if not isinstance(item, dict):
                     continue
