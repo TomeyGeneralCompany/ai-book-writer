@@ -48,6 +48,13 @@ except ImportError:  # Windows fallback
     fcntl = None  # type: ignore[assignment]
 
 from .book_ledger import LEDGER_CATEGORIES, BookLedgerStore, book_ledger
+from .editorial_rails import (
+    EDITORIAL_SYSTEM_DIRECTIVE,
+    PUBLIC_REFUSAL_MESSAGE,
+    check_editorial_input,
+    get_editorial_system_directive,
+    verify_editorial_output,
+)
 from .genre_modules import (
     GenreModule,
     format_module_constraints_prompt,
@@ -1166,6 +1173,27 @@ class QwenBookController:
             if owns_client:
                 await cli.aclose()
 
+    def _enforce_editorial_input(
+        self,
+        *texts: str,
+        session_id: str = "default",
+        stage: str = "preflight",
+    ) -> None:
+        """Hardcoded non-configurable preflight check against company editorial standards."""
+        check = check_editorial_input(*texts)
+        if not check.passed:
+            self._record_audit(
+                session_id=session_id,
+                stage=stage,
+                model=self.policy.default_model,
+                status="editorial_blocked",
+                reason=",".join(v.code for v in check.violations),
+            )
+            raise ControllerPolicyError(
+                check.public_message or PUBLIC_REFUSAL_MESSAGE,
+                code="EDITORIAL_POLICY_BLOCKED",
+            )
+
     async def generate(
         self,
         *,
@@ -1191,6 +1219,9 @@ class QwenBookController:
             temperature=temperature,
         )
         system_msg = spec.system_contract
+        editorial_directive = get_editorial_system_directive(stage.value)
+        if editorial_directive:
+            system_msg = f"{system_msg}\n\n{editorial_directive}"
         if extra_system.strip():
             system_msg = f"{system_msg}\n\n{extra_system.strip()}"
 
@@ -1521,6 +1552,14 @@ class QwenBookController:
         proj = self.ledger.get_project(project_id)
         if not proj:
             raise ControllerPolicyError(f"Book project '{project_id}' not found.", code="PROJECT_NOT_FOUND")
+        self._enforce_editorial_input(
+            proj.get("title") or "",
+            proj.get("brief") or "",
+            proj.get("style_guide") or "",
+            " ".join(plot_seeds or []),
+            session_id=project_id,
+            stage=BookStage.CONCEPT.value,
+        )
         mod = resolve_genre_module(proj.get("book_category"), proj.get("genre_module"), strict=False)
         research_mode = normalize_research_mode(proj.get("research_mode"), mod)
 
@@ -1614,6 +1653,13 @@ class QwenBookController:
         proj = self.ledger.get_project(project_id)
         if not proj:
             raise ControllerPolicyError(f"Book project '{project_id}' not found.", code="PROJECT_NOT_FOUND")
+        self._enforce_editorial_input(
+            proj.get("title") or "",
+            proj.get("brief") or "",
+            proj.get("style_guide") or "",
+            session_id=project_id,
+            stage=BookStage.OUTLINE.value,
+        )
         mod = resolve_genre_module(proj.get("book_category"), proj.get("genre_module"), strict=False)
         module_block = format_module_constraints_prompt(mod)
         ledger_block = self.ledger.render_locked_ledger_prompt(project_id)
@@ -1672,6 +1718,13 @@ class QwenBookController:
         proj = self.ledger.get_project(project_id)
         if not proj:
             raise ControllerPolicyError(f"Book project '{project_id}' not found.", code="PROJECT_NOT_FOUND")
+        self._enforce_editorial_input(
+            proj.get("title") or "",
+            proj.get("brief") or "",
+            proj.get("style_guide") or "",
+            session_id=project_id,
+            stage=BookStage.BEAT_PLAN.value,
+        )
         total = max(8, min(300, int(target_beats or proj["target_beats"] or self.policy.target_beats)))
 
         chapter_count = max(1, min(25, round(total / 10)))
@@ -1831,7 +1884,7 @@ class QwenBookController:
             max_evidence_chars=7500,
             num_ctx=self.policy.num_ctx,
             output_tokens_reserve=draft_output_tokens,
-            system_chars_reserve=len(STAGE_SPECS[BookStage.BEAT_DRAFT].system_contract) + 256,
+            system_chars_reserve=len(STAGE_SPECS[BookStage.BEAT_DRAFT].system_contract) + len(EDITORIAL_SYSTEM_DIRECTIVE) + 256,
         )
 
     async def draft_beat_with_gates(
@@ -1850,6 +1903,14 @@ class QwenBookController:
         if not beat:
             raise ControllerPolicyError(f"Beat #{beat_index} not found in project.", code="BEAT_NOT_FOUND")
 
+        self._enforce_editorial_input(
+            proj.get("title") or "",
+            proj.get("brief") or "",
+            beat.get("title") or "",
+            beat.get("objective") or "",
+            session_id=project_id,
+            stage=BookStage.BEAT_DRAFT.value,
+        )
         packet = self.build_beat_packet(project_id, beat_index)
         mod = resolve_genre_module(proj.get("book_category"), proj.get("genre_module"), strict=False)
         min_words = packet.min_words
@@ -1952,9 +2013,11 @@ class QwenBookController:
                 corpus_texts=corpus_texts,
                 evidence_quotes=evidence_quotes,
             )
+            # DETERMINISTIC REVIEW GATE 3: Hardcoded Editorial Standards Gate
+            editorial_res = verify_editorial_output(candidate_prose)
             last_lint = lint_res
             last_grounding = grounding_res
-            combined_passed = bool(lint_res.passed and grounding_res.passed)
+            combined_passed = bool(lint_res.passed and grounding_res.passed and editorial_res.passed)
             history.append(
                 {
                     "attempt": attempt,
@@ -1963,6 +2026,7 @@ class QwenBookController:
                     "violations": [v.code for v in lint_res.violations],
                     "grounding_passed": grounding_res.passed,
                     "grounding_violations": [v.code for v in grounding_res.violations],
+                    "editorial_passed": editorial_res.passed,
                 }
             )
 
@@ -2038,11 +2102,34 @@ class QwenBookController:
                     "attempt_history": history,
                 }
 
-            all_codes = [v.code for v in lint_res.violations] + [v.code for v in grounding_res.violations]
+            all_codes = (
+                [v.code for v in lint_res.violations]
+                + [v.code for v in grounding_res.violations]
+                + [v.code for v in editorial_res.violations]
+            )
             codes = ", ".join(all_codes)
-            repairs = [r for r in (lint_res.repair_instructions, grounding_res.repair_instructions) if r]
+            repairs = [
+                r
+                for r in (
+                    lint_res.repair_instructions,
+                    grounding_res.repair_instructions,
+                    editorial_res.internal_repair,
+                )
+                if r
+            ]
             repair_block = "\n\n".join(repairs)
 
+            if not editorial_res.passed:
+                e_codes = ", ".join(v.code for v in editorial_res.violations)
+                self.ledger.record_event(
+                    task_id=task_id,
+                    project_id=project_id,
+                    stage="REVIEW",
+                    event="editorial_rejected",
+                    input_text=candidate_prose,
+                    output_text=e_codes,
+                    detail=f"Beat #{beat_index} attempt {attempt}/{max_retries} did not pass content standards.",
+                )
             if not grounding_res.passed:
                 g_codes = ", ".join(v.code for v in grounding_res.violations)
                 self.ledger.record_event(
@@ -2192,6 +2279,11 @@ class QwenBookController:
         if not beat or not beat.get("prose"):
             raise ControllerPolicyError(f"Beat #{beat_index} has no committed prose to edit.", code="BEAT_EMPTY")
 
+        self._enforce_editorial_input(
+            instructions,
+            session_id=project_id,
+            stage=BookStage.EDIT.value,
+        )
         mod = resolve_genre_module(proj.get("book_category"), proj.get("genre_module"), strict=False)
         module_block = format_module_constraints_prompt(mod)
         min_words = max(100, min(1000, int(proj.get("min_words") or self.policy.min_words)))
@@ -2238,15 +2330,26 @@ class QwenBookController:
             corpus_texts=corpus_texts,
             evidence_quotes=evidence_quotes,
         )
-        if not lint_res.passed or not grounding_res.passed:
+        editorial_res = verify_editorial_output(revised)
+        if not lint_res.passed or not grounding_res.passed or not editorial_res.passed:
+            rej_event = (
+                "editorial_rejected"
+                if not editorial_res.passed
+                else ("grounding_rejected" if not grounding_res.passed else "edit_rejected")
+            )
+            rej_msg = (
+                PUBLIC_REFUSAL_MESSAGE
+                if not editorial_res.passed
+                else "Edit rejected by Style/Grounding Gate; original committed prose preserved."
+            )
             self.ledger.record_event(
                 task_id=f"edit:{project_id}:{beat_index}",
                 project_id=project_id,
                 stage="EDIT_REVIEW",
-                event="grounding_rejected" if not grounding_res.passed else "edit_rejected",
+                event=rej_event,
                 input_text=beat["prose"],
                 output_text=revised,
-                detail="Edited beat failed Style or Grounding Gate; original committed beat preserved.",
+                detail=rej_msg,
             )
             return {
                 "ok": False,
@@ -2254,7 +2357,7 @@ class QwenBookController:
                 "beat_index": beat_index,
                 "lint_report": lint_res.to_dict(),
                 "grounding_report": grounding_res.to_dict(),
-                "error": "Edit rejected by Style/Grounding Gate; original committed prose preserved.",
+                "error": rej_msg,
             }
 
         committed = self.ledger.commit_beat(
@@ -2756,6 +2859,11 @@ class QwenBookController:
     ) -> Dict[str, Any]:
         """500-1,000 word random-topic clearance gate test governed by the Qwen controller & Anti-LLM Style Gate."""
         chosen_topic = (topic or "").strip() or random.choice(QUICK_TEST_TOPICS)
+        self._enforce_editorial_input(
+            chosen_topic,
+            session_id="quick-test",
+            stage=BookStage.QUICK_TEST.value,
+        )
         floor = max(200, min(1200, int(min_words or 500)))
         target_upper = floor + 150
         active_mod: Optional[GenreModule] = None
@@ -2841,16 +2949,19 @@ class QwenBookController:
                 is_final_beat=True,
                 is_narrative=(active_mod.is_narrative_default if active_mod else True),
             )
+            editorial_res = verify_editorial_output(prose)
+            qt_passed = bool(lint_res.passed and editorial_res.passed)
             last_lint = lint_res
             history.append(
                 {
                     "attempt": attempt,
                     "word_count": lint_res.word_count,
-                    "passed": lint_res.passed,
+                    "passed": qt_passed,
                     "violations": [v.code for v in lint_res.violations],
+                    "editorial_passed": editorial_res.passed,
                 }
             )
-            if lint_res.passed:
+            if qt_passed:
                 self.ledger.record_event(
                     task_id="quick-test",
                     project_id="quick-test",
@@ -2875,7 +2986,9 @@ class QwenBookController:
                     "sentence_review": sentence_review_summary,
                     "attempt_history": history,
                 }
-            repair_block = lint_res.repair_instructions
+            repair_block = "\n\n".join(
+                r for r in (lint_res.repair_instructions, editorial_res.internal_repair) if r
+            )
 
         failed_report = last_lint.to_dict() if last_lint else {"passed": False, "violations": []}
         fail_codes = ", ".join(v["code"] for v in failed_report.get("violations", []))

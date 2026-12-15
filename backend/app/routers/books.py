@@ -10,6 +10,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 from ..book_ledger import LEDGER_CATEGORIES, book_ledger
+from ..editorial_rails import PUBLIC_REFUSAL_MESSAGE, check_editorial_input
 from ..genre_modules import DEFAULT_BOOK_CATEGORY, DEFAULT_GENRE_MODULE, resolve_genre_module
 from ..lotus_context import (
     compute_book_sizing,
@@ -113,6 +114,9 @@ async def list_books() -> Dict[str, Any]:
 
 @router.post("")
 async def create_book(req: CreateBookRequest) -> Dict[str, Any]:
+    ed_check = check_editorial_input(req.title, req.brief, req.style_guide, req.voice_sample)
+    if not ed_check.passed:
+        raise HTTPException(status_code=422, detail=ed_check.public_message or PUBLIC_REFUSAL_MESSAGE)
     cfg = qwen_controller.get_config()
     try:
         mod = resolve_genre_module(req.book_category, req.genre_module, strict=True)
@@ -242,6 +246,9 @@ async def manual_update_beat(project_id: str, beat_index: int, req: ManualBeatUp
 
 @router.post("/{project_id}/source")
 async def update_book_source(project_id: str, req: UpdateSourceRequest) -> Dict[str, Any]:
+    ed_check = check_editorial_input(req.brief or "", req.style_guide or "")
+    if not ed_check.passed:
+        raise HTTPException(status_code=422, detail=ed_check.public_message or PUBLIC_REFUSAL_MESSAGE)
     try:
         proj = book_ledger.update_project_source(
             project_id,

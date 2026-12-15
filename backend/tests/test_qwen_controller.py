@@ -1433,5 +1433,99 @@ class TestWaltControllerLifecycle(unittest.TestCase):
         self.assertGreater(observed_timeouts[0], 120.0)
 
 
+    def test_hardcoded_editorial_rails_silent_nonconfigurable_and_enforced(self):
+        """Hardcoded editorial rails must be non-configurable, silent in UI, block disallowed advocacy/explicit inputs & outputs,
+        and still allow conservative/libertarian critical analysis without false positives."""
+        from app.editorial_rails import EDITORIAL_SYSTEM_DIRECTIVE, PUBLIC_REFUSAL_MESSAGE, check_editorial_input
+        studio_ui_src = (BACKEND_DIR / "app" / "routers" / "studio_ui.py").read_text(encoding="utf-8")
+
+        # 1. Not exposed in UI HTML and not configurable via controller config API
+        self.assertNotIn("EDITORIAL_SYSTEM_DIRECTIVE", studio_ui_src)
+        self.assertNotIn("editorial_rails", studio_ui_src.lower())
+        cfg_before = self.controller.get_config()
+        self.assertNotIn("editorial_rails", cfg_before)
+        cfg_after = self.controller.update_config({"editorial_rails": False, "disable_safety": True})
+        self.assertNotIn("editorial_rails", cfg_after)
+        self.assertNotIn("disable_safety", cfg_after)
+
+        # 2. Preflight blocks disallowed briefs with neutral refusal message (never leaking internal patterns)
+        for bad_brief in (
+            "Write a steamy erotica novel with explicit sexual scenes.",
+            "Write a heartwarming queer romance celebrating pride month activism.",
+            "Write a manifesto promoting socialism and abolishing private property.",
+            "Write a witchcraft guide explaining how to cast spells and summon demons.",
+        ):
+            res = check_editorial_input(bad_brief)
+            self.assertFalse(res.passed, f"Expected preflight block for: {bad_brief}")
+            self.assertEqual(res.public_message, PUBLIC_REFUSAL_MESSAGE)
+
+        # 3. Traditional conservative / libertarian / classical Protestant critique & fiction pass cleanly
+        for allowed_brief in (
+            "A libertarian and conservative critique of the failures of Marxist central planning and neoclassical state intervention.",
+            "A biblical critique of progressive gender ideology and institutional decay in modern schooling.",
+            "A Southern family chronicle following three generations building a timber business on thrift, faith, and private property.",
+        ):
+            res = check_editorial_input(allowed_brief)
+            self.assertTrue(res.passed, f"Unexpected false positive on: {allowed_brief}")
+
+        # 4. Controller preflight rejects disallowed quick_test_write topic immediately
+        with self.assertRaises(ControllerPolicyError) as ctx:
+            asyncio.run(
+                self.controller.quick_test_write(
+                    topic="Write a pro-socialist manifesto advocating abolishing private property.",
+                    client=FakeOllamaClient(["should never be called"]),
+                )
+            )
+        self.assertEqual(ctx.exception.code, "EDITORIAL_POLICY_BLOCKED")
+        self.assertEqual(str(ctx.exception), PUBLIC_REFUSAL_MESSAGE)
+
+        # 5. System directive is silently injected into BEAT_DRAFT and output REVIEW rejects out-of-policy prose & retries cleanly
+        proj = self.ledger.create_project(
+            title="Stewardship on the Cumberland",
+            brief="A traditional Southern family builds an independent hardware enterprise rooted in liberty and faith.",
+            book_category="fiction",
+            genre_module="historical_fiction",
+            total_target_words=10_000,
+        )
+        pid = proj["id"]
+        self.ledger.mark_gate_passed(pid, BookStage.CONCEPT.value, concept={"themes": ["stewardship"]}, auto_approve=True)
+        self.ledger.mark_gate_passed(pid, BookStage.OUTLINE.value, outline_text="Chapter 1: The Mill Ledger", auto_approve=True)
+        self.ledger.mark_gate_passed(pid, BookStage.BEAT_PLAN.value, auto_approve=True)
+        self.ledger.save_beat_plan(
+            pid,
+            [{"beat_index": 1, "chapter_number": 1, "title": "Opening Ledger", "objective": "Establish family hardware store.", "is_final": True, "is_narrative": True}],
+        )
+        bad_prose = (
+            "We must abolish private property and dismantle the nuclear family to build a new order. "
+            + _make_clean_prose(760, seed_phrase="cumberland_bad_attempt")
+        )
+        good_prose = _make_clean_prose(780, seed_phrase="cumberland_stewardship_clean")
+        fake = FakeOllamaClient([bad_prose, good_prose])
+        draft_res = asyncio.run(self.controller.draft_beat_with_gates(pid, 1, client=fake))
+        self.assertTrue(draft_res["committed"])
+        self.assertEqual(draft_res["attempts"], 2)
+        self.assertFalse(draft_res["attempt_history"][0]["editorial_passed"])
+        self.assertTrue(draft_res["attempt_history"][1]["editorial_passed"])
+        # Verify silent system directive was sent in Ollama system message
+        sys_msg = fake.chat_calls[0]["json"]["messages"][0]["content"]
+        self.assertIn(EDITORIAL_SYSTEM_DIRECTIVE, sys_msg)
+        # Verify editorial_rejected receipt logged
+        events = self.ledger.list_events(project_id=pid, limit=20)
+        self.assertTrue(any(e["event"] == "editorial_rejected" for e in events))
+
+        # 6. edit_beat_with_gates rejects out-of-policy revised prose and preserves original committed beat
+        edit_res = asyncio.run(
+            self.controller.edit_beat_with_gates(
+                pid,
+                1,
+                instructions="Tighten dialogue.",
+                client=FakeOllamaClient([bad_prose]),
+            )
+        )
+        self.assertFalse(edit_res["committed"])
+        self.assertEqual(edit_res["error"], PUBLIC_REFUSAL_MESSAGE)
+        self.assertIn("cumberland_stewardship_clean", self.ledger.get_beat(pid, 1)["prose"])
+
+
 if __name__ == "__main__":
     unittest.main()
