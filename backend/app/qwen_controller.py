@@ -1931,6 +1931,7 @@ class QwenBookController:
         history: List[Dict[str, Any]] = []
         last_lint = None
         last_grounding = None
+        last_editorial = None
         last_model = model or self.policy.default_model
 
         for attempt in range(1, max_retries + 1):
@@ -2017,6 +2018,7 @@ class QwenBookController:
             editorial_res = verify_editorial_output(candidate_prose)
             last_lint = lint_res
             last_grounding = grounding_res
+            last_editorial = editorial_res
             combined_passed = bool(lint_res.passed and grounding_res.passed and editorial_res.passed)
             history.append(
                 {
@@ -2201,8 +2203,12 @@ class QwenBookController:
             "grounding_report": failed_grounding,
             "attempt_history": history,
             "error": (
-                f"Beat {beat_index} rejected by Deterministic REVIEW/Grounding Gate after {max_retries} attempt(s): "
-                + ", ".join(all_fail_codes)
+                last_editorial.public_message
+                if (last_editorial is not None and not last_editorial.passed and last_editorial.public_message)
+                else (
+                    f"Beat {beat_index} rejected by Deterministic REVIEW/Grounding Gate after {max_retries} attempt(s): "
+                    + ", ".join(all_fail_codes)
+                )
             ),
         }
 
@@ -2338,7 +2344,7 @@ class QwenBookController:
                 else ("grounding_rejected" if not grounding_res.passed else "edit_rejected")
             )
             rej_msg = (
-                PUBLIC_REFUSAL_MESSAGE
+                (editorial_res.public_message or PUBLIC_REFUSAL_MESSAGE)
                 if not editorial_res.passed
                 else "Edit rejected by Style/Grounding Gate; original committed prose preserved."
             )

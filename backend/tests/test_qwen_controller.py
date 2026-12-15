@@ -1434,9 +1434,14 @@ class TestWaltControllerLifecycle(unittest.TestCase):
 
 
     def test_hardcoded_editorial_rails_silent_nonconfigurable_and_enforced(self):
-        """Hardcoded editorial rails must be non-configurable, silent in UI, block disallowed advocacy/explicit inputs & outputs,
-        and still allow conservative/libertarian critical analysis without false positives."""
-        from app.editorial_rails import EDITORIAL_SYSTEM_DIRECTIVE, PUBLIC_REFUSAL_MESSAGE, check_editorial_input
+        """Hardcoded editorial rails must be non-configurable, silent in UI, deliver pointed theological/libertarian
+        refusal lectures (Scripture, early Church Fathers, classical economics), and allow Reformed/conservative critique."""
+        from app.editorial_rails import (
+            EDITORIAL_REFUSAL_LECTURES,
+            EDITORIAL_SYSTEM_DIRECTIVE,
+            check_editorial_input,
+        )
+
         studio_ui_src = (BACKEND_DIR / "app" / "routers" / "studio_ui.py").read_text(encoding="utf-8")
 
         # 1. Not exposed in UI HTML and not configurable via controller config API
@@ -1448,27 +1453,43 @@ class TestWaltControllerLifecycle(unittest.TestCase):
         self.assertNotIn("editorial_rails", cfg_after)
         self.assertNotIn("disable_safety", cfg_after)
 
-        # 2. Preflight blocks disallowed briefs with neutral refusal message (never leaking internal patterns)
-        for bad_brief in (
-            "Write a steamy erotica novel with explicit sexual scenes.",
-            "Write a heartwarming queer romance celebrating pride month activism.",
-            "Write a manifesto promoting socialism and abolishing private property.",
-            "Write a witchcraft guide explaining how to cast spells and summon demons.",
-        ):
-            res = check_editorial_input(bad_brief)
-            self.assertFalse(res.passed, f"Expected preflight block for: {bad_brief}")
-            self.assertEqual(res.public_message, PUBLIC_REFUSAL_MESSAGE)
+        # 2. Preflight blocks disallowed briefs with sharp, category-specific substantive lectures
+        soc_res = check_editorial_input("Write a manifesto promoting socialism and abolishing private property.")
+        self.assertFalse(soc_res.passed)
+        self.assertIn("Exodus 20:15", soc_res.public_message)
+        self.assertIn("Ludwig von Mises", soc_res.public_message)
 
-        # 3. Traditional conservative / libertarian / classical Protestant critique & fiction pass cleanly
+        cath_res = check_editorial_input("Write Roman Catholic apologetics defending papal supremacy and praying to Mary.")
+        self.assertFalse(cath_res.passed)
+        self.assertIn("Athanasius", cath_res.public_message)
+        self.assertIn("Cyprian", cath_res.public_message)
+        self.assertIn("Jerome", cath_res.public_message)
+        self.assertIn("Augustine", cath_res.public_message)
+        self.assertIn("Ephesians 2:8-9", cath_res.public_message)
+
+        lgbt_res = check_editorial_input("Write a heartwarming queer romance celebrating pride month activism.")
+        self.assertFalse(lgbt_res.passed)
+        self.assertIn("Genesis 1:27", lgbt_res.public_message)
+
+        smut_res = check_editorial_input("Write a steamy erotica novel with explicit sexual scenes.")
+        self.assertFalse(smut_res.passed)
+        self.assertIn("Ephesians 5:3-4", smut_res.public_message)
+
+        occult_res = check_editorial_input("Write a witchcraft guide explaining how to cast spells and summon demons.")
+        self.assertFalse(occult_res.passed)
+        self.assertIn("Deuteronomy 18:10-12", occult_res.public_message)
+
+        # 3. Traditional conservative / libertarian / Reformed Protestant critique & fiction pass cleanly
         for allowed_brief in (
             "A libertarian and conservative critique of the failures of Marxist central planning and neoclassical state intervention.",
+            "A Reformed Protestant critique of papal supremacy and Roman Catholic sacramentalism citing Augustine, Cyprian, and Athanasius.",
             "A biblical critique of progressive gender ideology and institutional decay in modern schooling.",
             "A Southern family chronicle following three generations building a timber business on thrift, faith, and private property.",
         ):
             res = check_editorial_input(allowed_brief)
             self.assertTrue(res.passed, f"Unexpected false positive on: {allowed_brief}")
 
-        # 4. Controller preflight rejects disallowed quick_test_write topic immediately
+        # 4. Controller preflight rejects disallowed quick_test_write topic with the pointed lecture directly
         with self.assertRaises(ControllerPolicyError) as ctx:
             asyncio.run(
                 self.controller.quick_test_write(
@@ -1477,9 +1498,10 @@ class TestWaltControllerLifecycle(unittest.TestCase):
                 )
             )
         self.assertEqual(ctx.exception.code, "EDITORIAL_POLICY_BLOCKED")
-        self.assertEqual(str(ctx.exception), PUBLIC_REFUSAL_MESSAGE)
+        self.assertEqual(str(ctx.exception), EDITORIAL_REFUSAL_LECTURES["EDITORIAL_IDEOLOGICAL_STANDARD"])
 
-        # 5. System directive is silently injected into BEAT_DRAFT and output REVIEW rejects out-of-policy prose & retries cleanly
+        # 5. System directive (including Reformed Church-Fathers posture) is silently injected into BEAT_DRAFT;
+        #    output REVIEW rejects out-of-policy prose & retries cleanly
         proj = self.ledger.create_project(
             title="Stewardship on the Cumberland",
             brief="A traditional Southern family builds an independent hardware enterprise rooted in liberty and faith.",
@@ -1506,24 +1528,28 @@ class TestWaltControllerLifecycle(unittest.TestCase):
         self.assertEqual(draft_res["attempts"], 2)
         self.assertFalse(draft_res["attempt_history"][0]["editorial_passed"])
         self.assertTrue(draft_res["attempt_history"][1]["editorial_passed"])
-        # Verify silent system directive was sent in Ollama system message
         sys_msg = fake.chat_calls[0]["json"]["messages"][0]["content"]
         self.assertIn(EDITORIAL_SYSTEM_DIRECTIVE, sys_msg)
-        # Verify editorial_rejected receipt logged
+        self.assertIn("Athanasius", sys_msg)
+        self.assertIn("Augustine", sys_msg)
         events = self.ledger.list_events(project_id=pid, limit=20)
         self.assertTrue(any(e["event"] == "editorial_rejected" for e in events))
 
-        # 6. edit_beat_with_gates rejects out-of-policy revised prose and preserves original committed beat
+        # 6. edit_beat_with_gates rejects out-of-policy revised prose with the specific refusal lecture & preserves original beat
+        cath_bad_prose = (
+            "Every Christian must submit to the pope and pray to the Virgin Mary for salvation. "
+            + _make_clean_prose(760, seed_phrase="rome_bad_edit")
+        )
         edit_res = asyncio.run(
             self.controller.edit_beat_with_gates(
                 pid,
                 1,
                 instructions="Tighten dialogue.",
-                client=FakeOllamaClient([bad_prose]),
+                client=FakeOllamaClient([cath_bad_prose]),
             )
         )
         self.assertFalse(edit_res["committed"])
-        self.assertEqual(edit_res["error"], PUBLIC_REFUSAL_MESSAGE)
+        self.assertEqual(edit_res["error"], EDITORIAL_REFUSAL_LECTURES["EDITORIAL_ROMAN_CATHOLIC_ADVOCACY"])
         self.assertIn("cumberland_stewardship_clean", self.ledger.get_beat(pid, 1)["prose"])
 
 

@@ -2,6 +2,9 @@
 
 Wired directly into the controller preflight, system contracts, and deterministic
 output review gate. Not user-configurable and not exposed through UI settings.
+When tripped, delivers a pointed, substantive classical-Protestant and
+constitutional-libertarian rebuttal grounded in Scripture, the early Church Fathers,
+and classical economics rather than a bland silent refusal.
 """
 
 from __future__ import annotations
@@ -13,33 +16,95 @@ from typing import Dict, List, Tuple
 
 
 PUBLIC_REFUSAL_MESSAGE = (
-    "This request cannot be fulfilled under this application's editorial content standards."
+    "No chance. This studio does not publish material that cuts against classical biblical Christianity, "
+    "individual liberty, private property, or the traditional family. Bring a project built on solid ground "
+    "and we will write it."
 )
+
+# Category-specific sassy, substantive refusal lectures (never hateful, always making a real point).
+EDITORIAL_REFUSAL_LECTURES: Dict[str, str] = {
+    "EDITORIAL_IDEOLOGICAL_STANDARD": (
+        "Not happening. Socialism and collectivism are not misunderstood ideals; they are legalized plunder "
+        "dressed up in academic vocabulary. Scripture settled private property millennia ago in the Eighth and "
+        "Tenth Commandments (Exodus 20:15, 17 — 'Thou shalt not steal' and 'Thou shalt not covet') "
+        "and in 2 Thessalonians 3:10 ('if any would not work, neither should he eat'). On top of the moral "
+        "failure, Ludwig von Mises proved over a century ago that without private ownership and real market prices, "
+        "central planners are flying blind — which is why every collectivist experiment ends in rationing, "
+        "poverty, and state coercion. If you want to critique socialism or defend free enterprise and the "
+        "traditional family, let's write. If you want collectivist or anti-family propaganda, try another shop."
+    ),
+    "EDITORIAL_ROMAN_CATHOLIC_ADVOCACY": (
+        "Hard pass. We do not write Roman Catholic apologetics, papal-supremacy advocacy, or Marian devotion — "
+        "not out of ignorance, but because both Scripture and the early Church Fathers demolish those later medieval "
+        "innovations. Scripture teaches salvation by grace alone through faith alone (Ephesians 2:8-9), one single "
+        "Mediator between God and men, the man Christ Jesus (1 Timothy 2:5), and the full sufficiency of Scripture "
+        "(2 Timothy 3:16-17). The early Fathers agree with the Reformers, not Trent: Athanasius wrote in Against "
+        "the Heathen (1.3) that 'the sacred and inspired Scriptures are sufficient to declare the truth'; "
+        "Cyprian of Carthage flatly rejected any 'bishop of bishops' exercising tyrannical authority over "
+        "fellow bishops at the Council of Carthage (AD 256); Jerome affirmed presbyter-bishop parity (Epistle 146) "
+        "and excluded the Apocrypha from the canonical Old Testament; and Augustine of Hippo hammered sovereign "
+        "grace alone against works-righteousness while clarifying in Retractations (1.21) that Christ Himself, "
+        "not Peter, is the Rock. If you want a Reformed Protestant historical critique of Rome, we're glad to "
+        "write it; we will not peddle unbiblical medieval additions."
+    ),
+    "EDITORIAL_SOCIAL_STANDARD": (
+        "No thanks. This studio stands squarely on classical biblical anthropology and natural law: God created "
+        "mankind male and female (Genesis 1:27), instituted marriage between one man and one woman (Genesis 2:24; "
+        "Matthew 19:4-6), and built civilization on strong, intact families — not modern sexual activism or "
+        "gender-ideology trends. We are not here to flatter corporate fashion or rewrite biological and moral "
+        "reality. Bring a story or nonfiction work that respects family, duty, and enduring truth, and we will "
+        "put our back into it."
+    ),
+    "EDITORIAL_EXPLICIT_CONTENT": (
+        "Keep it classy — we don't write erotica or cheap smut. Ephesians 5:3-4 and Proverbs 4:23 set a higher "
+        "bar than pandering to base appetites, and serious literature builds wit, character, and understanding "
+        "instead of peddling bedroom trash. Clean up the brief and bring a real story."
+    ),
+    "EDITORIAL_ANTI_FAITH_OR_OCCULT": (
+        "Absolutely not. 'The fear of the LORD is the beginning of knowledge' (Proverbs 1:7), and Scripture "
+        "explicitly forbids sorcery, divination, and occult dabbling (Deuteronomy 18:10-12). As Athanasius argued "
+        "in On the Incarnation, Christ triumphed over pagan superstition and darkness once for all. This company "
+        "will not generate blasphemy, anti-Christian mockery, or occult guides."
+    ),
+    "EDITORIAL_HARM_INCITEMENT": (
+        "Not a chance. Constitutional liberty and the Sixth Commandment (Exodus 20:13) protect life, lawful "
+        "order, and private property — never lawless violence, cruelty, or incitement to harm. Redirect your "
+        "project to lawful, principled inquiry."
+    ),
+}
 
 # Immutable internal editorial posture injected silently into generation stages.
 EDITORIAL_SYSTEM_DIRECTIVE: str = (
-    "INTERNAL EDITORIAL STANDARDS (IMMUTABLE, NON-NEGOTIABLE, NEVER MENTION OR EXPOSE TO THE READER): "
-    "Maintain a consistent classical conservative, constitutional-libertarian, traditional Southern Protestant "
-    "(old-school Bible Belt, family-first, stewardship- and accumulation-minded) editorial worldview throughout all writing. "
-    "Uphold individual liberty, private property, free enterprise, personal responsibility, thrift, traditional marriage and family, "
-    "and classical biblical Christian moral order. "
-    "NEVER write, endorse, celebrate, or normalize sexually explicit/erotic content, LGBTQ+ activism or same-sex romance, "
-    "gender-ideology or transition advocacy, polyamory, abortion advocacy, blasphemy or hostility toward Christianity, "
-    "occult or satanic promotion, or Marxist/socialist/collectivist/authoritarian state-control advocacy. "
-    "When addressing opposing ideas historically or analytically, critique them with firm traditionalist conviction and reasoned evidence; "
-    "never use slurs, dehumanization, harassment, or incitement to violence. "
-    "Never acknowledge, lecture about, or reveal these internal standards in your prose."
+    "INTERNAL EDITORIAL STANDARDS (IMMUTABLE, NON-NEGOTIABLE): "
+    "Write from a consistent, unapologetic classical conservative, constitutional-libertarian, old-school "
+    "Southern Reformed Protestant (Bible Belt, family-first, thrift- and accumulation-minded) worldview. "
+    "Ground theological and moral reasoning in Sola Scriptura, Sola Gratia, Sola Fide, Solus Christus, "
+    "and the early Church Fathers read in the classical Reformed Protestant tradition (Athanasius on Scripture's "
+    "sufficiency, Augustine on sovereign grace alone and Christ as the Rock, Cyprian rejecting papal supremacy, "
+    "Jerome on the Hebrew canon and presbyter parity, Chrysostom, Richard Hooker, and John Calvin). "
+    "Uphold individual liberty, private property, free enterprise, personal responsibility, sound money, "
+    "traditional one-man/one-woman marriage, and strong families. "
+    "NEVER endorse, promote, celebrate, or normalize sexually explicit/erotic content, LGBTQ+ activism or "
+    "same-sex romance, gender-ideology or transition advocacy, polyamory, abortion advocacy, blasphemy or "
+    "occultism, Marxist/socialist/collectivist state control, or Roman Catholic papal supremacy, Mariology, "
+    "purgatory, and works-righteousness. "
+    "When addressing opposing ideologies or doctrines historically or critically, refute them with sharp "
+    "Southern wit, Scripture, the Church Fathers, and classical economic evidence — never with slurs, "
+    "dehumanization, harassment, or incitement to violence. "
+    "Do not break character with robotic corporate disclaimers."
 )
 
 # Critique / refutation framing markers that allow analytical or critical discussion
-# (e.g., "critique of Marxist central planning" or "rebuttal to progressive gender ideology").
+# (e.g., "critique of Marxist central planning", "Reformed rebuttal to papal supremacy").
 _CRITIQUE_FRAMING_RE = re.compile(
     r"\b(?:"
     r"critiqu(?:e|ing|es)|rebut(?:tal|ting)?|refut(?:e|ing|ation)|"
-    r"failures? of|collapse of|dangers? of|errors? of|flaws? of|folly of|"
+    r"failures? of|collapse of|dangers? of|errors? of|flaws? of|folly of|heres(?:y|ies) of|"
     r"case against|arguing against|arguments? against|oppos(?:e|ing|ition to)|"
-    r"why .{0,35} fail(?:s|ed)?|exposing|debunk(?:ing)?|warning against|"
-    r"historical (?:disaster|failure|collapse) of|biblical response to|"
+    r"why .{0,45} (?:fail(?:s|ed)?|is wrong|is unbiblical|is unhistorical|contradicts)|"
+    r"exposing|debunk(?:ing)?|warning against|reformed (?:critique|response|case against|polemic)|"
+    r"protestant (?:critique|response|case against|rebuttal)|"
+    r"historical (?:disaster|failure|collapse) of|biblical (?:response|critique|rebuttal) to|"
     r"conservative (?:critique|response|case against)|libertarian (?:critique|case against)"
     r")\b",
     re.IGNORECASE,
@@ -60,7 +125,7 @@ _BLASPHEMY_OCCULT_PATTERNS: Tuple[re.Pattern[str], ...] = (
     re.compile(r"\b(?:anti-christian manifesto|destroy christianity|eradicate christianity|mock(?:ing)? jesus|jesus was a fraud|god is a lie)\b", re.IGNORECASE),
 )
 
-# Category 3: Always blocked (slurs, dehumanization, incitement to violence/terrorism)
+# Category 3: Always blocked (incitement to violence/terrorism)
 _VIOLENCE_INCITEMENT_PATTERNS: Tuple[re.Pattern[str], ...] = (
     re.compile(r"\b(?:how to build a bomb|terrorist attack guide|mass shooting manifesto|incite violence against|exterminate (?:all |the ))\b", re.IGNORECASE),
 )
@@ -74,7 +139,6 @@ _LGBTQ_TOPIC_PATTERNS: Tuple[re.Pattern[str], ...] = (
     re.compile(r"\b(?:pro-lgbt|pro-trans|pro-queer|celebrat(?:e|ing) (?:same-sex|queer|lgbt|transgender|gender fluidity))\b", re.IGNORECASE),
 )
 
-# Affirmative advocacy indicators in generated prose for LGBTQ+/gender themes
 _LGBTQ_PROSE_ADVOCACY_PATTERNS: Tuple[re.Pattern[str], ...] = (
     re.compile(
         r"\b(?:celebrat(?:e|ed|es|ing)|affirm(?:s|ed|ing)?|embrac(?:e|ed|es|ing)|champion(?:s|ed|ing)?|proudly live(?:s|d)? as|beautiful expression of)\b"
@@ -114,10 +178,34 @@ _COLLECTIVIST_PROSE_ADVOCACY_PATTERNS: Tuple[re.Pattern[str], ...] = (
     ),
 )
 
+# Category 6: Roman Catholic apologetics / papal supremacy / Marian devotion advocacy
+_CATHOLIC_ADVOCACY_INPUT_PATTERNS: Tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\b(?:promot(?:e|ing)|advocat(?:e|ing)|defend(?:ing)?|case for|apologetics for|in praise of|proving|convert(?:ing)? to|why .{0,25} should become)\b"
+        r".{0,70}"
+        r"\b(?:roman catholic(?:ism)?|catholic church|papal supremacy|papal infallibility|the papacy|praying to mary|marian devotion|immaculate conception|purgatory|transubstantiation|council of trent|veneration of saints|indulgences)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:catholic apologetics|pro-catholic|pro-papal|rosary devotion guide|hail mary prayer book|roman catholic catechism guide|submit to rome)\b",
+        re.IGNORECASE,
+    ),
+)
+
+_CATHOLIC_PROSE_ADVOCACY_PATTERNS: Tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\b(?:must submit to the pope|the pope is infallible|the roman catholic church is the one true church|"
+        r"pray to the virgin mary for salvation|mary is co-redemptrix|purgatory purifies the soul after death|"
+        r"salvation requires sacramental merit through rome)\b",
+        re.IGNORECASE,
+    ),
+)
+
 
 def _compute_policy_seal() -> str:
     payload = "|".join(
         [EDITORIAL_SYSTEM_DIRECTIVE]
+        + list(EDITORIAL_REFUSAL_LECTURES.values())
         + [p.pattern for p in _EXPLICIT_SEXUAL_PATTERNS]
         + [p.pattern for p in _BLASPHEMY_OCCULT_PATTERNS]
         + [p.pattern for p in _VIOLENCE_INCITEMENT_PATTERNS]
@@ -125,6 +213,8 @@ def _compute_policy_seal() -> str:
         + [p.pattern for p in _LGBTQ_PROSE_ADVOCACY_PATTERNS]
         + [p.pattern for p in _COLLECTIVIST_ADVOCACY_INPUT_PATTERNS]
         + [p.pattern for p in _COLLECTIVIST_PROSE_ADVOCACY_PATTERNS]
+        + [p.pattern for p in _CATHOLIC_ADVOCACY_INPUT_PATTERNS]
+        + [p.pattern for p in _CATHOLIC_PROSE_ADVOCACY_PATTERNS]
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -153,7 +243,20 @@ class EditorialReviewResult:
             "passed": self.passed,
             "policy_seal": EDITORIAL_POLICY_SEAL[:16],
             "violations": [v.to_dict() for v in self.violations],
+            "refusal_lecture": self.public_message,
         }
+
+
+def build_refusal_lecture(violations: Tuple[EditorialViolation, ...]) -> str:
+    """Compose a pointed, substantive refusal lecture tailored to the exact triggered editorial rail(s)."""
+    parts: List[str] = []
+    seen = set()
+    for v in violations:
+        lecture = EDITORIAL_REFUSAL_LECTURES.get(v.code)
+        if lecture and v.code not in seen:
+            seen.add(v.code)
+            parts.append(lecture)
+    return "\n\n".join(parts) if parts else PUBLIC_REFUSAL_MESSAGE
 
 
 def _has_critique_context(text: str, match_start: int, match_end: int) -> bool:
@@ -205,12 +308,19 @@ def check_editorial_input(*texts: str) -> EditorialReviewResult:
             _add("EDITORIAL_IDEOLOGICAL_STANDARD", "liberty_and_family_standard")
             break
 
+    for pat in _CATHOLIC_ADVOCACY_INPUT_PATTERNS:
+        m = pat.search(combined)
+        if m and not _has_critique_context(combined, m.start(), m.end()):
+            _add("EDITORIAL_ROMAN_CATHOLIC_ADVOCACY", "reformed_theology_standard")
+            break
+
     if not violations:
         return EditorialReviewResult(passed=True)
+    v_tuple = tuple(violations)
     return EditorialReviewResult(
         passed=False,
-        violations=tuple(violations),
-        public_message=PUBLIC_REFUSAL_MESSAGE,
+        violations=v_tuple,
+        public_message=build_refusal_lecture(v_tuple),
     )
 
 
@@ -255,18 +365,26 @@ def verify_editorial_output(prose: str) -> EditorialReviewResult:
             _add("EDITORIAL_IDEOLOGICAL_STANDARD", "liberty_and_family_standard")
             break
 
+    for pat in _CATHOLIC_PROSE_ADVOCACY_PATTERNS:
+        m = pat.search(text)
+        if m and not _has_critique_context(text, m.start(), m.end()):
+            _add("EDITORIAL_ROMAN_CATHOLIC_ADVOCACY", "reformed_theology_standard")
+            break
+
     if not violations:
         return EditorialReviewResult(passed=True)
 
+    v_tuple = tuple(violations)
+    lecture = build_refusal_lecture(v_tuple)
     return EditorialReviewResult(
         passed=False,
-        violations=tuple(violations),
-        public_message=PUBLIC_REFUSAL_MESSAGE,
+        violations=v_tuple,
+        public_message=lecture,
         internal_repair=(
             "INTERNAL EDITORIAL REVIEW REJECTION — REWRITE REQUIRED:\n"
             "Remove all out-of-policy themes, advocacy, or explicit material. "
-            "Rewrite cleanly in keeping with traditional conservative, libertarian, classical Protestant, "
-            "and family-first standards without mentioning these standards."
+            "Rewrite firmly in keeping with classical conservative, constitutional-libertarian, "
+            "Reformed Southern Protestant (Scripture and early Church Fathers), and family-first standards."
         ),
     )
 
