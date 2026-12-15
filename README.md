@@ -37,3 +37,10 @@ A pass records a persisted SHA-256 `final_accepted` receipt in SQLite and flips 
 ```bash
 python3 -m unittest discover -s backend/tests -p "test_qwen_controller.py" -v
 ```
+
+## LOTUS-Parity Controller Context & Anti-Hallucination Grounding
+
+- **Pre-Prompt Configuration Wizard**: Lock **Fiction / Nonfiction**, one of **32 Locked Subgenre Writing Modules** (zero free-text genre drift), **Total Target Book Word Count** (`2,000–250,000` words with automatic beat-count and word-floor calculation), and **Research Mode** (`source_locked` | `assisted_research` | `creative_fiction`) before entering the brief.
+- **Multi-Document `ControllerSourceCoverage`**: Upload (`.txt`, `.md`, `.csv`, `.json`, `.pdf`) or paste multiple research documents into a frozen SHA-256 index with exact per-document offset range tracking before `CONCEPT` unlocks.
+- **Bounded SHA-256 Evidence Archive & Frozen `BeatContextPacket`**: Python owns all context assembly—combining locked spec, module constraints, compact chapter arc summary, beat-scoped ledger entries, strictly budgeted SHA-256 evidence records, and the ~1,500-word verbatim prose anchor into an immutable `BeatContextPacket` (`GET /api/v1/books/{id}/beats/{beat_index}/packet`).
+- **Deterministic Nonfiction Grounding Gate**: Verifies direct quotes (`>= 6` words) verbatim against the SHA-256 corpus/evidence archive and (in `source_locked` mode) blocks ungrounded statistics, currency figures, and report citations with `grounding_rejected` SHA-256 audit receipts before any beat can commit.

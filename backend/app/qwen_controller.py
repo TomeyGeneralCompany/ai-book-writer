@@ -47,12 +47,22 @@ try:
 except ImportError:  # Windows fallback
     fcntl = None  # type: ignore[assignment]
 
-from .book_ledger import BookLedgerStore, book_ledger
+from .book_ledger import LEDGER_CATEGORIES, BookLedgerStore, book_ledger
 from .genre_modules import (
     GenreModule,
     format_module_constraints_prompt,
     get_module_catalog,
     resolve_genre_module,
+)
+from .lotus_context import (
+    RESEARCH_MODES,
+    BeatContextPacket,
+    build_beat_context_packet,
+    default_research_mode_for_module,
+    normalize_research_mode,
+    render_beat_packet_prompt,
+    sha256_text,
+    verify_beat_grounding,
 )
 from .style_gate import (
     StyleGateRules,
@@ -1174,140 +1184,232 @@ class QwenBookController:
         model: Optional[str] = None,
         client: Optional[httpx.AsyncClient] = None,
     ) -> Dict[str, Any]:
-        """Advance `read_cursor` chunk-by-chunk over `source_text`, extracting verbatim-quoted facts."""
+        """LOTUS-parity ControllerSourceCoverage multi-document READ stage.
+
+        Reads every attached source document in deterministic chunks from its
+        `first_unread_offset`, verifies doc SHA-256 hasn't drifted, requires
+        verbatim quote matching against the chunk, stores SHA-256-indexed
+        `evidence_archive` records + locked `state_ledger` entries, and marks
+        exact read ranges until `all_complete == True`.
+        """
         proj = self.ledger.get_project(project_id)
         if not proj:
             raise ControllerPolicyError(f"Book project '{project_id}' not found.", code="PROJECT_NOT_FOUND")
-        source_text = proj.get("source_text") or ""
-        total_bytes = len(source_text.encode("utf-8"))
-        cursor = int(proj.get("read_cursor") or 0)
-        notes: List[Dict[str, Any]] = list(proj.get("notes") or [])
-        chunk_bytes = self.policy.read_chunk_bytes
-        task_id = f"read:{project_id}"
 
-        if total_bytes == 0 or cursor >= total_bytes:
+        mod = resolve_genre_module(proj.get("book_category"), proj.get("genre_module"), strict=False)
+        research_mode = normalize_research_mode(proj.get("research_mode"), mod)
+
+        docs = self.ledger.list_source_documents(project_id, include_content=True)
+        legacy_source = (proj.get("source_text") or "").strip()
+        if not docs and legacy_source:
+            self.ledger.add_source_document(
+                project_id,
+                filename="initial_source_notes.txt",
+                content_text=legacy_source,
+                revoke_gates=False,
+            )
+            docs = self.ledger.list_source_documents(project_id, include_content=True)
+
+        notes: List[Dict[str, Any]] = list(proj.get("notes") or [])
+        if not docs:
+            if research_mode == "source_locked":
+                raise ControllerPolicyError(
+                    "Source-Locked research mode requires at least one uploaded or pasted source document before READ.",
+                    code="SOURCE_DOSSIER_REQUIRED",
+                )
+            coverage = self.ledger.get_source_coverage_status(project_id)
             return {
                 "ok": True,
                 "completed": True,
                 "chunks_processed": 0,
-                "read_cursor": cursor,
-                "total_bytes": total_bytes,
+                "read_cursor": 0,
+                "total_bytes": 0,
                 "facts_added": 0,
+                "evidence_added": 0,
                 "total_notes": len(notes),
+                "coverage": coverage,
             }
 
+        chunk_chars = max(512, int(self.policy.read_chunk_bytes))
+        task_id = f"read:{project_id}"
         chunks_done = 0
         facts_added = 0
-        cap = max_chunks if max_chunks is not None else 64
+        evidence_added = 0
 
-        while cursor < total_bytes and chunks_done < cap:
-            chunk_text, next_cursor = _slice_utf8_chunk(source_text, cursor, chunk_bytes)
-            if not chunk_text.strip():
-                cursor = next_cursor
+        for doc in docs:
+            if max_chunks is not None and chunks_done >= max_chunks:
+                break
+            content = doc.get("content_text") or ""
+            char_len = len(content)
+            if char_len == 0:
                 continue
+            # LOTUS SHA-256 immutability check before reading chunk
+            actual_sha = sha256_text(content)
+            if actual_sha != doc["sha256"]:
+                raise ControllerPolicyError(
+                    f"Source document '{doc['filename']}' SHA-256 mismatch detected; corpus must be re-frozen.",
+                    code="SOURCE_DIGEST_DRIFT",
+                )
 
-            self.ledger.upsert_task_checkpoint(
-                task_id=task_id,
-                project_id=project_id,
-                operation="read_source",
-                stage="READ",
-                source_digest=proj.get("source_digest") or "",
-                read_cursor=cursor,
-                read_chunk_bytes=chunk_bytes,
-                notes=notes,
-                lease_owner=_PROCESS_INSTANCE_ID,
-            )
+            ranges = list(doc.get("read_ranges") or [])
+            offset = int(doc.get("first_unread_offset") or 0)
+            while offset < char_len:
+                if max_chunks is not None and chunks_done >= max_chunks:
+                    break
+                end_offset = min(char_len, offset + chunk_chars)
+                if end_offset < char_len:
+                    nl = content.rfind("\n", offset + max(128, chunk_chars // 2), end_offset)
+                    if nl > offset:
+                        end_offset = nl + 1
+                chunk_text = content[offset:end_offset]
+                if not chunk_text:
+                    break
 
-            prompt = (
-                f"BOOK TITLE: {proj['title']}\n"
-                f"BOOK BRIEF: {proj['brief']}\n"
-                f"SOURCE CHUNK (bytes {cursor}-{next_cursor} of {total_bytes}):\n"
-                f"<<<SOURCE_CHUNK>>>\n{chunk_text}\n<<<END_SOURCE_CHUNK>>>\n\n"
-                "READ stage: extract up to 4 concrete facts from this chunk. "
-                "Every fact MUST include an exact verbatim quote that appears inside SOURCE_CHUNK. "
-                "Return {\"facts\": []} if nothing relevant is in this chunk."
-            )
-            res = await self.generate(
-                stage=BookStage.READ,
-                prompt=prompt,
-                model=model,
-                session_id=project_id,
-                client=client,
-            )
+                prompt = (
+                    f"Book Title: {proj['title']}\n"
+                    f"Source Document: {doc['filename']} (SHA256: {doc['sha256'][:12]})\n"
+                    f"Chunk chars {offset}..{end_offset} of {char_len}:\n"
+                    f"{chunk_text}\n\n"
+                    "Extract concrete factual notes, named entities, definitions, metrics, or quotes "
+                    "from ONLY this chunk. Every fact MUST include an exact verbatim quote copied from the chunk.\n"
+                    'Return strictly JSON: {"facts": [{"category": "fact|character|world|timeline|definition|metric|quote", '
+                    '"key": "short key", "statement": "concise factual summary", "quote": "exact verbatim substring from chunk"}]}'
+                )
+                res = await self.generate(
+                    stage=BookStage.READ,
+                    prompt=prompt,
+                    model=model,
+                    session_id=project_id,
+                    passed_gates=proj["passed_gates"],
+                    approved_gates=proj["approved_gates"],
+                    client=client,
+                )
+                accepted_facts: List[Dict[str, Any]] = []
+                raw_facts: Any = []
+                try:
+                    parsed = _extract_json_block(res["content"])
+                    raw_facts = parsed.get("facts", []) if isinstance(parsed, dict) else []
+                except (ValueError, json.JSONDecodeError):
+                    raw_facts = []
 
-            chunk_lower = " ".join(chunk_text.lower().split())
-            accepted_facts: List[Dict[str, Any]] = []
-            try:
-                parsed = _extract_json_block(res["content"])
-                raw_facts = parsed.get("facts") if isinstance(parsed, dict) else []
                 if isinstance(raw_facts, list):
-                    for item in raw_facts[:6]:
+                    for item in raw_facts[:14]:
                         if not isinstance(item, dict):
                             continue
-                        stmt = str(item.get("statement") or "").strip()
                         quote = str(item.get("quote") or "").strip()
-                        key = str(item.get("key") or stmt[:48]).strip()
-                        cat = str(item.get("category") or "source_fact").strip().lower()
-                        if not stmt or not quote:
-                            continue
-                        # WALT deterministic verbatim-quote verification against the actual source chunk
-                        norm_quote = " ".join(quote.lower().split())
-                        if len(norm_quote) >= 8 and norm_quote in chunk_lower:
-                            note_rec = {
-                                "chunk_start": cursor,
-                                "chunk_end": next_cursor,
-                                "category": cat,
-                                "key": key,
-                                "statement": stmt,
-                                "quote": quote,
-                            }
-                            notes.append(note_rec)
-                            accepted_facts.append(note_rec)
-                            self.ledger.upsert_ledger_entry(
-                                project_id,
-                                category=cat,
-                                entry_key=key,
-                                entry_value=stmt,
-                                source_quote=quote,
-                                introduced_at_beat=0,
-                                locked=True,
+                        stmt = str(item.get("statement") or "").strip()
+                        key = str(item.get("key") or "").strip()
+                        raw_cat = str(item.get("category") or "source_fact").strip().lower()
+                        ledger_cat = (
+                            raw_cat
+                            if raw_cat in LEDGER_CATEGORIES
+                            else (
+                                "character" if raw_cat in ("person", "figure")
+                                else "timeline" if raw_cat in ("date", "event", "chronology")
+                                else "definition" if raw_cat in ("term", "concept")
+                                else "terminology" if raw_cat in ("jargon", "world")
+                                else "source_fact"
                             )
-                            facts_added += 1
-            except (ValueError, json.JSONDecodeError):
-                pass
+                        )
+                        if not stmt or not key:
+                            continue
+                        # Deterministic verbatim quote verification (LOTUS anti-hallucination invariant)
+                        if not quote or quote not in chunk_text:
+                            continue
+                        q_rel = chunk_text.find(quote)
+                        q_start = offset + max(0, q_rel)
+                        q_end = q_start + len(quote)
+                        ev = self.ledger.add_evidence_record(
+                            project_id,
+                            doc_id=doc["doc_id"],
+                            doc_filename=doc["filename"],
+                            doc_sha256=doc["sha256"],
+                            start_offset=q_start,
+                            end_offset=q_end,
+                            category=raw_cat,
+                            claim_summary=f"{key}: {stmt}",
+                            verbatim_quote=quote,
+                            pinned=(raw_cat in ("definition", "metric", "fact", "source_fact", "constraint")),
+                        )
+                        evidence_added += 1
+                        entry = {
+                            "category": ledger_cat,
+                            "key": key,
+                            "statement": stmt,
+                            "quote": quote[:320],
+                            "evidence_id": ev["evidence_id"],
+                            "doc_filename": doc["filename"],
+                            "doc_sha256": doc["sha256"][:16],
+                            "chunk_start": offset,
+                            "chunk_end": end_offset,
+                        }
+                        accepted_facts.append(entry)
+                        notes.append(entry)
+                        self.ledger.upsert_ledger_entry(
+                            project_id,
+                            category=ledger_cat,
+                            entry_key=key,
+                            entry_value=stmt,
+                            source_quote=quote,
+                            introduced_at_beat=0,
+                            locked=True,
+                        )
+                        facts_added += 1
 
-            cursor = next_cursor
-            chunks_done += 1
-            self.ledger.save_read_progress(project_id, read_cursor=cursor, notes=notes)
-            self.ledger.record_event(
-                task_id=task_id,
-                project_id=project_id,
-                stage="READ",
-                event="chunk_read_accepted",
-                input_text=chunk_text,
-                output_text=json.dumps(accepted_facts),
-                detail=f"Cursor {cursor}/{total_bytes}; verified {len(accepted_facts)} verbatim-quoted fact(s).",
-            )
+                updated_doc = self.ledger.record_document_read_range(
+                    project_id, doc["doc_id"], offset, end_offset
+                )
+                offset = int(updated_doc["first_unread_offset"])
+                chunks_done += 1
 
-        completed = cursor >= total_bytes
+                cov_now = self.ledger.get_source_coverage_status(project_id)
+                total_legacy_bytes = int(proj.get("source_bytes") or cov_now["total_chars"])
+                synced_cursor = (
+                    total_legacy_bytes
+                    if cov_now["all_complete"]
+                    else min(total_legacy_bytes, cov_now["covered_chars"])
+                )
+                self.ledger.save_read_progress(project_id, read_cursor=synced_cursor, notes=notes)
+                self.ledger.record_event(
+                    task_id=task_id,
+                    project_id=project_id,
+                    stage="READ",
+                    event="chunk_read_accepted",
+                    input_text=chunk_text,
+                    output_text=json.dumps(accepted_facts),
+                    detail=(
+                        f"{doc['filename']} [{updated_doc['percent_read']}%]; "
+                        f"verified {len(accepted_facts)} SHA-256 verbatim evidence record(s)."
+                    ),
+                )
+
+        coverage = self.ledger.get_source_coverage_status(project_id)
+        completed = bool(coverage["all_complete"])
+        total_bytes = int(proj.get("source_bytes") or coverage["total_chars"])
+        final_cursor = total_bytes if completed else min(total_bytes, coverage["covered_chars"])
+        self.ledger.save_read_progress(project_id, read_cursor=final_cursor, notes=notes)
+        if completed:
+            self.ledger.mark_gate_passed(project_id, BookStage.READ.value, auto_approve=True)
         self.ledger.upsert_task_checkpoint(
             task_id=task_id,
             project_id=project_id,
             operation="read_source",
             stage="COMPLETE" if completed else "READ",
             source_digest=proj.get("source_digest") or "",
-            read_cursor=cursor,
-            read_chunk_bytes=chunk_bytes,
+            read_cursor=final_cursor,
+            read_chunk_bytes=chunk_chars,
             notes=notes,
         )
         return {
             "ok": True,
             "completed": completed,
             "chunks_processed": chunks_done,
-            "read_cursor": cursor,
+            "read_cursor": final_cursor,
             "total_bytes": total_bytes,
             "facts_added": facts_added,
+            "evidence_added": evidence_added,
             "total_notes": len(notes),
+            "coverage": coverage,
         }
 
     # ------------------------------------------------------------------
@@ -1325,19 +1427,52 @@ class QwenBookController:
         proj = self.ledger.get_project(project_id)
         if not proj:
             raise ControllerPolicyError(f"Book project '{project_id}' not found.", code="PROJECT_NOT_FOUND")
-        if proj.get("source_bytes", 0) > 0 and int(proj.get("read_cursor") or 0) < proj["source_bytes"]:
+        mod = resolve_genre_module(proj.get("book_category"), proj.get("genre_module"), strict=False)
+        research_mode = normalize_research_mode(proj.get("research_mode"), mod)
+
+        coverage = self.ledger.get_source_coverage_status(project_id)
+        has_any_source = coverage["docs_total"] > 0 or bool((proj.get("source_text") or "").strip())
+        if research_mode == "source_locked" and not has_any_source:
+            raise ControllerPolicyError(
+                "Source-Locked research mode requires at least one uploaded or pasted source document before CONCEPT.",
+                code="SOURCE_DOSSIER_REQUIRED",
+            )
+        if (coverage["docs_total"] > 0 and not coverage["all_complete"]) or (
+            proj.get("source_bytes", 0) > 0 and int(proj.get("read_cursor") or 0) < proj["source_bytes"]
+        ):
             await self.read_source_chunks(project_id, model=model, client=client)
             proj = self.ledger.get_project(project_id)  # type: ignore[assignment]
 
-        mod = resolve_genre_module(proj.get("book_category"), proj.get("genre_module"), strict=False)
         module_block = format_module_constraints_prompt(mod)
-        ledger_block = self.ledger.render_locked_ledger_prompt(project_id)
+        ledger_block = self.ledger.render_scoped_ledger_prompt(
+            project_id,
+            query_text=f"{proj['title']} {proj['brief']}",
+            priority_categories=mod.ledger_priority,
+            max_entries=36,
+            max_chars=5500,
+        )
+        evidence_records = self.ledger.retrieve_bounded_evidence(
+            project_id,
+            query_text=f"{proj['title']} {proj['brief']}",
+            priority_categories=mod.ledger_priority,
+            max_records=14,
+            max_chars=5000,
+        )
+        ev_block = "\n".join(
+            f"- [{r['evidence_id'][:10]} | {r['doc_filename']}] {r['claim_summary']} (Quote: \"{r['verbatim_quote'][:160]}\")"
+            for r in evidence_records
+        ) or "(No extracted source evidence)"
+
         prompt = (
             f"Book Title: {proj['title']}\n"
+            f"Target Book Length: {proj.get('total_target_words', proj['target_beats'] * proj['target_words']):,} words "
+            f"({proj['target_beats']} beats)\n"
+            f"Research Mode: {research_mode}\n"
             f"Brief: {proj['brief']}\n"
             f"{module_block}\n"
             f"Plot seeds: {plot_seeds or 'None'}\n"
-            f"Verified Source Notes & Locked Ledger:\n{ledger_block}\n\n"
+            f"Verified SHA-256 Evidence Archive:\n{ev_block}\n\n"
+            f"Locked Rolling State Ledger:\n{ledger_block}\n\n"
             "Return strictly valid JSON with keys: themes, conflict, character_arcs, hooks."
         )
         res = await self.generate(
@@ -1531,6 +1666,68 @@ class QwenBookController:
     # Stage 4: WRITE -> pending_prose -> REVIEW (Style Gate) -> COMMIT + Auto-Ledger
     # ------------------------------------------------------------------
 
+    def build_beat_packet(self, project_id: str, beat_index: int) -> BeatContextPacket:
+        """Assemble an immutable LOTUS-parity BeatContextPacket for a single beat.
+
+        Python owns ALL context selection, budgeting, SHA-256 evidence retrieval,
+        beat-scoped ledger filtering, chapter arc summary, and verbatim prose anchor.
+        """
+        proj = self.ledger.get_project(project_id)
+        if not proj:
+            raise ControllerPolicyError(f"Book project '{project_id}' not found.", code="PROJECT_NOT_FOUND")
+        beat = self.ledger.get_beat(project_id, beat_index)
+        if not beat:
+            raise ControllerPolicyError(f"Beat #{beat_index} not found in project.", code="BEAT_NOT_FOUND")
+
+        mod = resolve_genre_module(proj.get("book_category"), proj.get("genre_module"), strict=False)
+        min_words = max(100, min(1000, int(proj.get("min_words") or self.policy.min_words)))
+        target_words = max(min_words, min(1200, int(proj.get("target_words") or self.policy.target_words)))
+        anchor_words_goal = int(proj.get("prose_anchor_words") or self.policy.prose_anchor_words)
+        effective_voice = (str(proj.get("voice_sample") or "").strip() or self.policy.voice_sample).strip()
+        is_narrative = bool(beat["is_narrative"]) and mod.is_narrative_default
+
+        query_text = f"{proj['title']} Chapter {beat['chapter_number']} {beat['title']} {beat['objective']}"
+        chapter_arc_summary = self.ledger.get_chapter_arc_summary(
+            project_id,
+            before_beat_index=beat_index,
+            max_chars=1600,
+        )
+        scoped_ledger_text = self.ledger.render_scoped_ledger_prompt(
+            project_id,
+            query_text=query_text,
+            priority_categories=mod.ledger_priority,
+            max_entries=36,
+            max_chars=6500,
+        )
+        evidence_records = self.ledger.retrieve_bounded_evidence(
+            project_id,
+            query_text=query_text,
+            priority_categories=mod.ledger_priority,
+            max_records=18,
+            max_chars=7500,
+        )
+        prose_anchor = self.ledger.get_prose_anchor(
+            project_id,
+            before_beat_index=beat_index,
+            target_words=anchor_words_goal,
+        )
+        anchor_wc = count_words(prose_anchor)
+        return build_beat_context_packet(
+            proj=proj,
+            beat=beat,
+            mod=mod,
+            min_words=min_words,
+            target_words=target_words,
+            is_narrative=is_narrative,
+            voice_sample=effective_voice,
+            chapter_arc_summary=chapter_arc_summary,
+            scoped_ledger_text=scoped_ledger_text,
+            evidence_records=evidence_records,
+            prose_anchor=prose_anchor,
+            prose_anchor_words=anchor_wc,
+            max_evidence_chars=7500,
+        )
+
     async def draft_beat_with_gates(
         self,
         project_id: str,
@@ -1547,74 +1744,30 @@ class QwenBookController:
         if not beat:
             raise ControllerPolicyError(f"Beat #{beat_index} not found in project.", code="BEAT_NOT_FOUND")
 
+        packet = self.build_beat_packet(project_id, beat_index)
         mod = resolve_genre_module(proj.get("book_category"), proj.get("genre_module"), strict=False)
-        module_block = format_module_constraints_prompt(mod)
-        min_words = max(100, min(1000, int(proj.get("min_words") or self.policy.min_words)))
-        target_words = max(min_words, min(1200, int(proj.get("target_words") or self.policy.target_words)))
-        anchor_words_goal = int(proj.get("prose_anchor_words") or self.policy.prose_anchor_words)
-        effective_voice = (str(proj.get("voice_sample") or "").strip() or self.policy.voice_sample).strip()
+        min_words = packet.min_words
+        target_words = packet.target_words
+        effective_voice = packet.voice_sample
         rules = self.policy.style_rules(min_words_override=min_words)
         rules.ban_narrative_bullets = bool(self.policy.ban_narrative_bullets and mod.ban_narrative_bullets)
         rules.ban_discipline_signposting = bool(self.policy.ban_discipline_signposting and mod.ban_discipline_signposting)
 
-        locked_ledger_text = self.ledger.render_locked_ledger_prompt(project_id)
-        prose_anchor = self.ledger.get_prose_anchor(
-            project_id,
-            before_beat_index=beat_index,
-            target_words=anchor_words_goal,
-        )
-        anchor_wc = count_words(prose_anchor)
-        is_final = bool(beat["is_final"])
-        is_narrative = bool(beat["is_narrative"]) and mod.is_narrative_default
+        anchor_wc = packet.prose_anchor_words
+        is_final = packet.is_final
+        is_narrative = packet.is_narrative
         task_id = f"beat:{project_id}:{beat_index}"
-
-        wrapup_directive = (
-            "THIS IS THE FINAL BEAT OF THE ENTIRE BOOK: you may deliver an earned conclusion."
-            if is_final
-            else (
-                "STRICT NO WRAP-UP RULE (NON-FINAL BEAT): DO NOT conclude, summarize, recap, or tie up the chapter. "
-                "End mid-momentum on a concrete action, detail, or unresolved shift that flows directly into the next beat."
-            )
-        )
+        corpus_texts, evidence_quotes = self.ledger.get_all_corpus_texts(project_id)
 
         max_retries = self.policy.max_beat_retries
         repair_block = ""
         history: List[Dict[str, Any]] = []
         last_lint = None
+        last_grounding = None
         last_model = model or self.policy.default_model
 
         for attempt in range(1, max_retries + 1):
-            prompt_parts = [
-                f"BOOK TITLE: {proj['title']}",
-                module_block,
-                f"STYLE GUIDE: {proj.get('style_guide') or 'Grounded, lucid, human-cadenced prose.'}",
-                f"BEAT {beat_index} OF {proj['target_beats']} (Chapter {beat['chapter_number']}): {beat['title']}",
-                f"BEAT OBJECTIVE: {beat['objective']}",
-                f"WORD FLOOR: Write AT LEAST {min_words} words (target {min_words}-{target_words} words) of sustained prose.",
-                wrapup_directive,
-                "LOCKED ROLLING STATE LEDGER (IMMUTABLE CANON — DO NOT CONTRADICT):",
-                locked_ledger_text,
-            ]
-            if effective_voice:
-                prompt_parts.append(
-                    f"TARGET HUMAN VOICE SAMPLE (match this natural cadence, not textbook prose):\n{effective_voice[:1500]}"
-                )
-            if prose_anchor:
-                prompt_parts.append(
-                    f"VERBATIM PRECEDING PROSE ANCHOR (last {anchor_wc} words of actual manuscript — match cadence & continue seamlessly):"
-                )
-                prompt_parts.append(prose_anchor)
-            else:
-                prompt_parts.append(f"OPENING BEAT CONTEXT (Book Brief): {proj['brief']}")
-
-            if repair_block:
-                prompt_parts.append(repair_block)
-
-            prompt_parts.append(
-                "OUTPUT ONLY THE BEAT PROSE IN CONTINUOUS PARAGRAPHS. "
-                "Zero em dashes, zero bullet lists, zero discipline signposting, zero filler openers, zero meta-preamble."
-            )
-            full_prompt = "\n\n".join(prompt_parts)
+            full_prompt = render_beat_packet_prompt(packet, repair_block=repair_block)
 
             # Checkpoint WRITE stage
             self.ledger.upsert_task_checkpoint(
@@ -1651,7 +1804,7 @@ class QwenBookController:
                 stage="REVIEW",
                 source_digest=proj.get("source_digest") or "",
                 unit_cursor=beat_index,
-                pending={"beat_index": beat_index, "word_count": count_words(candidate_prose)},
+                pending={"beat_index": beat_index, "word_count": count_words(candidate_prose), "packet_sha256": packet.packet_sha256},
                 unit_attempts=attempt,
                 lease_owner=_PROCESS_INSTANCE_ID,
             )
@@ -1678,30 +1831,45 @@ class QwenBookController:
                 }
                 self.ledger.stage_pending_beat(project_id, beat_index, pending_prose=candidate_prose, attempts=attempt)
 
-            # DETERMINISTIC REVIEW GATE (Anti-LLM Style Gate + WALT Meta-Preamble Guard)
+            # DETERMINISTIC REVIEW GATE 1: Anti-LLM Style Gate + WALT Meta-Preamble Guard
             lint_res = lint_beat_prose(
                 candidate_prose,
                 rules=rules,
                 is_final_beat=is_final,
                 is_narrative=is_narrative,
             )
+            # DETERMINISTIC REVIEW GATE 2: LOTUS Nonfiction Grounding & Anti-Hallucination Gate
+            grounding_res = verify_beat_grounding(
+                candidate_prose,
+                book_category=mod.category,
+                research_mode=packet.research_mode,
+                corpus_texts=corpus_texts,
+                evidence_quotes=evidence_quotes,
+            )
             last_lint = lint_res
+            last_grounding = grounding_res
+            combined_passed = bool(lint_res.passed and grounding_res.passed)
             history.append(
                 {
                     "attempt": attempt,
                     "word_count": lint_res.word_count,
-                    "passed": lint_res.passed,
+                    "passed": combined_passed,
                     "violations": [v.code for v in lint_res.violations],
+                    "grounding_passed": grounding_res.passed,
+                    "grounding_violations": [v.code for v in grounding_res.violations],
                 }
             )
 
-            if lint_res.passed:
+            if combined_passed:
+                lint_payload = lint_res.to_dict()
+                lint_payload["grounding"] = grounding_res.to_dict()
+                lint_payload["packet_sha256"] = packet.packet_sha256
                 committed_beat = self.ledger.commit_beat(
                     project_id,
                     beat_index,
                     prose=candidate_prose,
                     attempts=attempt,
-                    lint_report=lint_res.to_dict(),
+                    lint_report=lint_payload,
                 )
                 self.mark_session_gate_passed(project_id, BookStage.BEAT_DRAFT)
                 self.ledger.mark_gate_passed(project_id, BookStage.BEAT_DRAFT.value, auto_approve=True)
@@ -1712,7 +1880,12 @@ class QwenBookController:
                     stage="COMPLETE",
                     source_digest=proj.get("source_digest") or "",
                     unit_cursor=beat_index,
-                    result={"beat_index": beat_index, "word_count": lint_res.word_count, "attempts": attempt},
+                    result={
+                        "beat_index": beat_index,
+                        "word_count": lint_res.word_count,
+                        "attempts": attempt,
+                        "packet_sha256": packet.packet_sha256,
+                    },
                     unit_attempts=attempt,
                 )
                 self.ledger.record_event(
@@ -1722,7 +1895,10 @@ class QwenBookController:
                     event="final_accepted",
                     input_text=full_prompt,
                     output_text=candidate_prose,
-                    detail=f"Beat #{beat_index} committed ({lint_res.word_count}w) on attempt {attempt}.",
+                    detail=(
+                        f"Beat #{beat_index} committed ({lint_res.word_count}w) on attempt {attempt} "
+                        f"[packet {packet.packet_sha256[:10]}, evidence {len(packet.evidence_ids)}]."
+                    ),
                 )
                 self._record_audit(
                     session_id=project_id,
@@ -1730,7 +1906,7 @@ class QwenBookController:
                     model=last_model,
                     status="gate_passed",
                     completion_tokens=lint_res.word_count,
-                    reason=f"Beat {beat_index} passed REVIEW gate ({lint_res.word_count}w) on attempt {attempt}",
+                    reason=f"Beat {beat_index} passed REVIEW + Grounding gates ({lint_res.word_count}w) on attempt {attempt}",
                 )
 
                 extracted_count = 0
@@ -1747,34 +1923,56 @@ class QwenBookController:
                     "beat": committed_beat,
                     "attempts": attempt,
                     "anchor_words_used": anchor_wc,
+                    "packet_sha256": packet.packet_sha256,
+                    "evidence_count": len(packet.evidence_ids),
                     "ledger_entries_added": extracted_count,
-                    "lint_report": lint_res.to_dict(),
+                    "lint_report": lint_payload,
+                    "grounding_report": grounding_res.to_dict(),
                     "sentence_review": sentence_review_summary,
                     "attempt_history": history,
                 }
 
-            codes = ", ".join(v.code for v in lint_res.violations)
-            repair_block = lint_res.repair_instructions
-            self.ledger.record_event(
-                task_id=task_id,
-                project_id=project_id,
-                stage="REVIEW",
-                event="review_rejected",
-                input_text=candidate_prose,
-                output_text=codes,
-                detail=f"Beat #{beat_index} attempt {attempt}/{max_retries} rejected: {codes}",
-            )
+            all_codes = [v.code for v in lint_res.violations] + [v.code for v in grounding_res.violations]
+            codes = ", ".join(all_codes)
+            repairs = [r for r in (lint_res.repair_instructions, grounding_res.repair_instructions) if r]
+            repair_block = "\n\n".join(repairs)
+
+            if not grounding_res.passed:
+                g_codes = ", ".join(v.code for v in grounding_res.violations)
+                self.ledger.record_event(
+                    task_id=task_id,
+                    project_id=project_id,
+                    stage="REVIEW",
+                    event="grounding_rejected",
+                    input_text=candidate_prose,
+                    output_text=g_codes,
+                    detail=f"Beat #{beat_index} attempt {attempt}/{max_retries} failed Grounding Gate: {g_codes}",
+                )
+            if not lint_res.passed:
+                s_codes = ", ".join(v.code for v in lint_res.violations)
+                self.ledger.record_event(
+                    task_id=task_id,
+                    project_id=project_id,
+                    stage="REVIEW",
+                    event="review_rejected",
+                    input_text=candidate_prose,
+                    output_text=s_codes,
+                    detail=f"Beat #{beat_index} attempt {attempt}/{max_retries} rejected: {s_codes}",
+                )
             self._record_audit(
                 session_id=project_id,
                 stage=BookStage.BEAT_DRAFT.value,
                 model=last_model,
-                status="style_gate_rejected",
+                status="grounding_gate_rejected" if not grounding_res.passed else "style_gate_rejected",
                 completion_tokens=lint_res.word_count,
                 reason=f"Beat {beat_index} attempt {attempt}/{max_retries} REJECTED: {codes}",
             )
 
-        # Exhausted retries — NEVER commit dirty prose into committed `prose`!
+        # Exhausted retries — NEVER commit dirty or ungrounded prose into committed `prose`!
         failed_report = last_lint.to_dict() if last_lint else {"passed": False, "violations": []}
+        failed_grounding = last_grounding.to_dict() if last_grounding else {"passed": True, "violations": []}
+        failed_report["grounding"] = failed_grounding
+        failed_report["packet_sha256"] = packet.packet_sha256
         failed_beat = self.ledger.record_beat_failure(
             project_id,
             beat_index,
@@ -1793,6 +1991,9 @@ class QwenBookController:
             review_feedback=repair_block,
             error=f"Rejected after {max_retries} attempt(s)",
         )
+        all_fail_codes = [v["code"] for v in failed_report.get("violations", [])] + [
+            v["code"] for v in failed_grounding.get("violations", [])
+        ]
         return {
             "ok": False,
             "committed": False,
@@ -1801,11 +2002,14 @@ class QwenBookController:
             "beat": failed_beat,
             "attempts": max_retries,
             "anchor_words_used": anchor_wc,
+            "packet_sha256": packet.packet_sha256,
+            "evidence_count": len(packet.evidence_ids),
             "lint_report": failed_report,
+            "grounding_report": failed_grounding,
             "attempt_history": history,
             "error": (
-                f"Beat {beat_index} rejected by Deterministic REVIEW Gate after {max_retries} attempt(s): "
-                + ", ".join(v["code"] for v in failed_report.get("violations", []))
+                f"Beat {beat_index} rejected by Deterministic REVIEW/Grounding Gate after {max_retries} attempt(s): "
+                + ", ".join(all_fail_codes)
             ),
         }
 
@@ -1913,22 +2117,32 @@ class QwenBookController:
             is_final_beat=bool(beat["is_final"]),
             is_narrative=bool(beat["is_narrative"]),
         )
-        if not lint_res.passed:
+        corpus_texts, evidence_quotes = self.ledger.get_all_corpus_texts(project_id)
+        research_mode = normalize_research_mode(proj.get("research_mode"), mod)
+        grounding_res = verify_beat_grounding(
+            revised,
+            book_category=mod.category,
+            research_mode=research_mode,
+            corpus_texts=corpus_texts,
+            evidence_quotes=evidence_quotes,
+        )
+        if not lint_res.passed or not grounding_res.passed:
             self.ledger.record_event(
                 task_id=f"edit:{project_id}:{beat_index}",
                 project_id=project_id,
                 stage="EDIT_REVIEW",
-                event="edit_rejected",
+                event="grounding_rejected" if not grounding_res.passed else "edit_rejected",
                 input_text=beat["prose"],
                 output_text=revised,
-                detail="Edited beat failed Anti-LLM Style Gate; original committed beat preserved.",
+                detail="Edited beat failed Style or Grounding Gate; original committed beat preserved.",
             )
             return {
                 "ok": False,
                 "committed": False,
                 "beat_index": beat_index,
                 "lint_report": lint_res.to_dict(),
-                "error": "Edit rejected by Anti-LLM Style Gate; original committed prose preserved.",
+                "grounding_report": grounding_res.to_dict(),
+                "error": "Edit rejected by Style/Grounding Gate; original committed prose preserved.",
             }
 
         committed = self.ledger.commit_beat(
@@ -2156,8 +2370,11 @@ class QwenBookController:
     ) -> str:
         """Execute one autopilot step; returns 'continue', 'beat_committed', 'beat_failed', or 'done'."""
 
-        # 1. Finish chunked READ if source_text exists
-        if proj.get("source_bytes", 0) > 0 and int(proj.get("read_cursor") or 0) < proj["source_bytes"]:
+        # 1. Finish chunked multi-doc READ coverage before CONCEPT
+        coverage = self.ledger.get_source_coverage_status(project_id)
+        if (coverage["docs_total"] > 0 and not coverage["all_complete"]) or (
+            proj.get("source_bytes", 0) > 0 and int(proj.get("read_cursor") or 0) < proj["source_bytes"]
+        ):
             self.ledger.set_autopilot_state(project_id, enabled=True, status="reading_source")
             await self.read_source_chunks(project_id, max_chunks=4, model=model)
             return "continue"

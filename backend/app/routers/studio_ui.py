@@ -472,6 +472,65 @@ STUDIO_HTML = r"""<!DOCTYPE html>
     .badge.ok { background: #007d59; }
     .badge.bad { background: var(--crimson); }
 
+    .wizard-steps {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    .wizard-step-pill {
+      padding: 9px 12px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.55);
+      background: var(--teal-input);
+      font-size: 12.5px;
+      font-weight: 800;
+      letter-spacing: 0.35px;
+      text-transform: uppercase;
+      opacity: 0.72;
+    }
+    .wizard-step-pill.active {
+      background: var(--crimson);
+      border-color: #ffffff;
+      opacity: 1;
+    }
+    .wizard-step-pill.done {
+      background: #007d59;
+      border-color: #ffffff;
+      opacity: 1;
+    }
+    .preset-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 4px;
+    }
+    .preset-btn {
+      padding: 4px 10px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.7);
+      background: var(--teal-input);
+      color: #ffffff;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .preset-btn.active, .preset-btn:hover {
+      background: var(--crimson);
+      border-color: #ffffff;
+    }
+    .locked-banner {
+      background: var(--teal-console);
+      border: 1.5px solid #ffffff;
+      border-radius: 8px;
+      padding: 12px 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 13px;
+    }
+
     .diff-item {
       background: var(--teal-input);
       border: 1px solid rgba(255, 255, 255, 0.5);
@@ -672,64 +731,117 @@ STUDIO_HTML = r"""<!DOCTYPE html>
         <div class="panel">
           <div class="panel-head">
             <div>
-              <h2>Create Book Project</h2>
-              <p class="panel-sub">Supports full-length books (150&ndash;250 beats) as well as shorter books (8&ndash;300 beats, 100&ndash;1,000 word floors) with per-book voice sample.</p>
+              <h2>Create Book Project &mdash; Pre-Prompt Configuration</h2>
+              <p class="panel-sub">Step 1 locks genre module, total target word count, beat sizing, and research grounding mode BEFORE entering the brief or prompt.</p>
             </div>
-            <button class="btn" onclick="createBookProject()">Create Book Project</button>
+            <div class="row">
+              <span id="wizardStatusBadge" class="badge">Step 1 of 2: Configure Spec</span>
+            </div>
           </div>
 
-          <div class="grid-2">
-            <label class="field">
-              <span>Book Title</span>
-              <input id="newTitle" type="text" placeholder="e.g., Iron Over Huron" />
-            </label>
-            <div class="field">
-              <span>Broad Category (Flip Module &mdash; Selection Required)</span>
-              <div class="cat-flip">
-                <button type="button" id="newCatFiction" class="cat-btn" onclick="setNewCategory('fiction')">Fiction</button>
-                <button type="button" id="newCatNonfiction" class="cat-btn active" onclick="setNewCategory('nonfiction')">Nonfiction</button>
+          <div class="wizard-steps">
+            <div id="wizPill1" class="wizard-step-pill active">1. Lock Genre, Word Count &amp; Research Mode</div>
+            <div id="wizPill2" class="wizard-step-pill">2. Enter Book Brief, Voice &amp; Research Sources</div>
+          </div>
+
+          <!-- STEP 1: LOCK SPEC BEFORE PROMPT -->
+          <div id="wizardStep1" style="display:flex;flex-direction:column;gap:12px;">
+            <div class="grid-2">
+              <div class="field">
+                <span>Broad Category (Selection Required &mdash; No Free-Text)</span>
+                <div class="cat-flip">
+                  <button type="button" id="newCatFiction" class="cat-btn" onclick="setNewCategory('fiction')">Fiction</button>
+                  <button type="button" id="newCatNonfiction" class="cat-btn active" onclick="setNewCategory('nonfiction')">Nonfiction</button>
+                </div>
               </div>
+              <label class="field">
+                <span>Locked Subgenre Writing Module (32 Modules)</span>
+                <select id="newModuleSelect" onchange="onNewModuleChange(true)"></select>
+              </label>
+            </div>
+
+            <div class="grid-2">
+              <div class="field">
+                <span>Total Target Book Word Count (2,000 &ndash; 250,000 words)</span>
+                <input id="newTotalTargetWords" type="number" min="2000" max="250000" step="1000" value="150000" oninput="recomputeSizingFromTotal()" />
+                <div class="preset-row">
+                  <button type="button" class="preset-btn" data-words="10000" onclick="setTotalWordsPreset(10000)">10k Novella</button>
+                  <button type="button" class="preset-btn" data-words="50000" onclick="setTotalWordsPreset(50000)">50k Standard</button>
+                  <button type="button" class="preset-btn" data-words="100000" onclick="setTotalWordsPreset(100000)">100k Book</button>
+                  <button type="button" class="preset-btn active" data-words="150000" onclick="setTotalWordsPreset(150000)">150k Treatise</button>
+                  <button type="button" class="preset-btn" data-words="200000" onclick="setTotalWordsPreset(200000)">200k Epic</button>
+                </div>
+              </div>
+              <label class="field">
+                <span>Research &amp; Anti-Hallucination Grounding Mode</span>
+                <select id="newResearchMode" onchange="updateSizingPreview()">
+                  <option value="source_locked">Source-Locked Nonfiction (Requires Dossier &mdash; Blocks Ungrounded Quotes &amp; Figures)</option>
+                  <option value="assisted_research">Assisted Research (SHA-256 Evidence Archive + Direct Quote Verification)</option>
+                  <option value="creative_fiction">Creative / Fiction (Canon &amp; Timeline Locked via Ledger)</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="grid-3">
+              <label class="field">
+                <span>Auto-Computed Target Beats (8 &ndash; 300)</span>
+                <input id="newTargetBeats" type="number" min="8" max="300" value="180" oninput="updateSizingPreview()" />
+              </label>
+              <label class="field">
+                <span>Min Words / Beat (100 &ndash; 1,000)</span>
+                <input id="newMinWords" type="number" min="100" max="1000" value="750" oninput="updateSizingPreview()" />
+              </label>
+              <label class="field">
+                <span>Target Words / Beat (100 &ndash; 1,200)</span>
+                <input id="newTargetWords" type="number" min="100" max="1200" value="850" oninput="updateSizingPreview()" />
+              </label>
+            </div>
+
+            <div id="newModuleSpec" class="module-spec-box">Loading locked module constraints...</div>
+
+            <div class="row" style="justify-content:flex-end;">
+              <button type="button" id="btnLockSpec" class="btn" onclick="lockProjectSpec()">Lock Spec &amp; Unlock Prompt Step &rarr;</button>
             </div>
           </div>
-          <div class="grid-2">
-            <label class="field">
-              <span>Locked Subgenre Writing Module (No Free-Text Typing)</span>
-              <select id="newModuleSelect" onchange="onNewModuleChange(true)"></select>
-            </label>
-            <label class="field">
-              <span>Target Beats (8 &ndash; 300)</span>
-              <input id="newTargetBeats" type="number" min="8" max="300" value="180" />
-            </label>
+
+          <!-- STEP 2: BRIEF, VOICE & INITIAL SOURCE DOC (UNLOCKED AFTER STEP 1) -->
+          <div id="wizardStep2" style="display:none;flex-direction:column;gap:12px;">
+            <div id="lockedSpecBanner" class="locked-banner"></div>
+            <div class="grid-2">
+              <label class="field">
+                <span>Book Title</span>
+                <input id="newTitle" type="text" placeholder="e.g., Iron Over Huron" />
+              </label>
+              <label class="field">
+                <span>Style Guide</span>
+                <input id="newStyleGuide" type="text" value="Grounded, concrete, human-cadenced prose. Zero AI filler." />
+              </label>
+            </div>
+            <div class="grid-2">
+              <label class="field">
+                <span>Book Brief / Prompt</span>
+                <textarea id="newBrief" placeholder="Describe the book thesis, scope, core arguments, or narrative arc..."></textarea>
+              </label>
+              <label class="field">
+                <span>Per-Book Voice Sample (Optional &mdash; overrides global voice)</span>
+                <textarea id="newVoiceSample" placeholder="Paste 1-3 paragraphs of the exact voice and cadence you want this book to match..."></textarea>
+              </label>
+            </div>
+            <div class="grid-2">
+              <label class="field">
+                <span>Attach Initial Research Source File (.txt, .md, .csv, .json, .pdf)</span>
+                <input id="newSourceFile" type="file" accept=".txt,.md,.csv,.json,.pdf,text/plain,text/markdown,application/json,application/pdf" />
+              </label>
+              <label class="field">
+                <span>Or Paste Initial Source Research Text (Chunked READ Stage)</span>
+                <textarea id="newSourceText" placeholder="Paste source notes, primary text, or research dossier to freeze with SHA-256..."></textarea>
+              </label>
+            </div>
+            <div class="row" style="justify-content:space-between;">
+              <button type="button" class="btn secondary" onclick="unlockProjectSpec()">&larr; Edit Locked Spec</button>
+              <button type="button" id="btnCreateBook" class="btn" onclick="createBookProject()">Create Book Project</button>
+            </div>
           </div>
-          <div id="newModuleSpec" class="module-spec-box">Loading locked module constraints...</div>
-          <div class="grid-4">
-            <label class="field">
-              <span>Min Words / Beat (100 &ndash; 1,000)</span>
-              <input id="newMinWords" type="number" min="100" max="1000" value="750" />
-            </label>
-            <label class="field">
-              <span>Target Words / Beat (100 &ndash; 1,200)</span>
-              <input id="newTargetWords" type="number" min="100" max="1200" value="850" />
-            </label>
-            <label class="field" style="grid-column: span 2;">
-              <span>Style Guide</span>
-              <input id="newStyleGuide" type="text" value="Grounded, concrete, human-cadenced prose. Zero AI filler." />
-            </label>
-          </div>
-          <div class="grid-2">
-            <label class="field">
-              <span>Book Brief / Premise</span>
-              <textarea id="newBrief" placeholder="Describe the book premise, arc, core arguments, or characters..."></textarea>
-            </label>
-            <label class="field">
-              <span>Per-Book Voice Sample (Optional &mdash; overrides global voice)</span>
-              <textarea id="newVoiceSample" placeholder="Paste 1-3 paragraphs of the exact voice and cadence you want this book to match..."></textarea>
-            </label>
-          </div>
-          <label class="field">
-            <span>Optional Reference / Source Document (Chunked READ Stage)</span>
-            <textarea id="newSourceText" placeholder="Paste research notes or reference text to ingest through the chunked READ stage..."></textarea>
-          </label>
         </div>
 
         <div class="panel">
@@ -795,6 +907,47 @@ STUDIO_HTML = r"""<!DOCTYPE html>
 
             <div class="subcard">
               <div class="row" style="justify-content:space-between;">
+                <h3>LOTUS Research Dossier, Source Coverage &amp; SHA-256 Evidence Archive</h3>
+                <button class="btn small" onclick="runStage('read')">Run Multi-Doc READ Coverage</button>
+              </div>
+              <div id="sourceCoverageMeta" class="status-kv">No source documents attached yet.</div>
+              <div class="grid-2">
+                <div class="field">
+                  <span>Upload Source File (.txt, .md, .csv, .json, .pdf)</span>
+                  <div class="row">
+                    <input id="dossierFileInput" type="file" accept=".txt,.md,.csv,.json,.pdf,text/plain,text/markdown,application/json,application/pdf" style="flex:1;" />
+                    <button type="button" class="btn small" onclick="uploadDossierFile()">Upload File</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <span>Attach Named Pasted Source</span>
+                  <div class="row">
+                    <input id="dossierDocName" type="text" placeholder="e.g., fed_minutes_2008.txt" style="flex:1;" />
+                    <button type="button" class="btn small secondary" onclick="attachPastedSource()">Attach Text</button>
+                  </div>
+                </div>
+              </div>
+              <textarea id="dossierDocContent" style="min-height:70px;" placeholder="Paste named source document text here and click Attach Text..."></textarea>
+              <div id="sourceDocsList" style="display:flex;flex-direction:column;gap:6px;"></div>
+              <div class="table-wrap" style="max-height:220px;overflow-y:auto;">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Evidence ID</th>
+                      <th>Source Doc</th>
+                      <th>Category</th>
+                      <th>Verified Claim &amp; Verbatim Quote</th>
+                    </tr>
+                  </thead>
+                  <tbody id="evidenceArchiveBody">
+                    <tr><td colspan="4" style="color:var(--muted);">No SHA-256 evidence records extracted yet.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="subcard">
+              <div class="row" style="justify-content:space-between;">
                 <h3>Per-Book Voice Sample</h3>
                 <button class="btn small" onclick="saveBookVoice()">Save Book Voice Sample</button>
               </div>
@@ -814,6 +967,7 @@ STUDIO_HTML = r"""<!DOCTYPE html>
                   <h3 id="beatInspectorTitle">Beat Inspector</h3>
                   <div class="row">
                     <button class="btn small" onclick="draftSelectedBeat()">Draft Beat</button>
+                    <button class="btn secondary small" onclick="inspectSelectedBeatPacket()">Inspect Beat Packet</button>
                     <button class="btn secondary small" onclick="aiEditSelectedBeat()">Qwen Edit</button>
                     <button class="btn small" onclick="saveManualBeat()">Save Manual Edit</button>
                     <button class="btn danger small" onclick="resetSelectedBeat()">Reset Beat</button>
@@ -821,6 +975,7 @@ STUDIO_HTML = r"""<!DOCTYPE html>
                 </div>
                 <div id="beatInspectorMeta" style="font-size:12.5px;color:var(--muted);">Select a beat on the left to inspect, draft, edit, or reset.</div>
                 <textarea id="beatProseEditor" style="min-height:240px;" placeholder="Beat prose will appear here..."></textarea>
+                <div id="beatPacketBox" class="console-box" style="display:none;max-height:240px;"></div>
                 <div id="beatRewrites" style="display:none;flex-direction:column;gap:6px;"></div>
               </div>
             </div>
@@ -1009,6 +1164,8 @@ const state = {
   installedModelsCount: 0,
   modules: { fiction: [], nonfiction: [], default_category: "nonfiction", default_module: "economics_political_economy" },
   newCategory: "nonfiction",
+  wizardStep: 1,
+  specLocked: false,
   bookCategory: "nonfiction",
   qtCategory: "",
   books: [],
@@ -1285,16 +1442,131 @@ function setNewCategory(cat, preferredModuleId = null, applyDefaults = true) {
   onNewModuleChange(applyDefaults);
 }
 
-function onNewModuleChange(applyDefaults = false) {
+function defaultResearchModeFor(mod) {
+  if (!mod) return "assisted_research";
+  if (mod.category === "fiction") return "creative_fiction";
+  const strictIds = new Set([
+    "economics_political_economy", "history_nonfiction", "science_engineering",
+    "legal_policy_governance", "military_strategy", "business_finance_investing",
+    "medicine_health_science", "biography_narrative_nonfiction"
+  ]);
+  return strictIds.has(mod.id) ? "source_locked" : "assisted_research";
+}
+
+function setTotalWordsPreset(words) {
+  const inp = document.getElementById("newTotalTargetWords");
+  if (inp) inp.value = String(words);
+  document.querySelectorAll(".preset-btn").forEach(btn => {
+    btn.classList.toggle("active", Number(btn.getAttribute("data-words")) === Number(words));
+  });
+  recomputeSizingFromTotal();
+}
+
+function recomputeSizingFromTotal() {
+  const total = Math.max(2000, Math.min(250000, Number(document.getElementById("newTotalTargetWords").value || 150000)));
+  const sel = document.getElementById("newModuleSelect");
+  const mod = getModuleById(state.newCategory, sel ? sel.value : "");
+  let targetW = mod ? Number(mod.default_target_words || 850) : 850;
+  let minW = mod ? Number(mod.default_min_words || 750) : 750;
+  if (total < 15000) {
+    targetW = Math.min(targetW, 550);
+    minW = Math.min(minW, Math.max(200, targetW - 100));
+  }
+  let beats = Math.round(total / Math.max(100, targetW));
+  if (beats > 300) {
+    beats = 300;
+    targetW = Math.min(1200, Math.max(250, Math.round(total / beats)));
+    minW = Math.min(1000, Math.max(100, targetW - 100));
+  } else if (beats < 8) {
+    beats = 8;
+    targetW = Math.min(1200, Math.max(250, Math.round(total / beats)));
+    minW = Math.min(1000, Math.max(100, targetW - 100));
+  }
+  document.getElementById("newTargetBeats").value = String(beats);
+  document.getElementById("newMinWords").value = String(minW);
+  document.getElementById("newTargetWords").value = String(targetW);
+  updateSizingPreview();
+}
+
+function updateSizingPreview() {
   const sel = document.getElementById("newModuleSelect");
   const mod = getModuleById(state.newCategory, sel ? sel.value : "");
   const box = document.getElementById("newModuleSpec");
-  if (box) box.innerHTML = renderModuleSpecHtml(mod);
+  if (!box) return;
+  const total = Number(document.getElementById("newTotalTargetWords").value || 150000);
+  const beats = Number(document.getElementById("newTargetBeats").value || 180);
+  const minW = Number(document.getElementById("newMinWords").value || 750);
+  const tgtW = Number(document.getElementById("newTargetWords").value || 850);
+  const modeEl = document.getElementById("newResearchMode");
+  const modeVal = modeEl ? modeEl.value : "assisted_research";
+  box.innerHTML =
+    renderModuleSpecHtml(mod) +
+    `<div style="margin-top:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.35);">` +
+    `<strong>Sizing Plan:</strong> ${total.toLocaleString()} target words &rarr; ${beats} beats &times; ${minW}&ndash;${tgtW}w/beat ` +
+    `&middot; <strong>Research Mode:</strong> <span class="badge">${escapeHtml(modeVal)}</span></div>`;
+}
+
+function onNewModuleChange(applyDefaults = false) {
+  const sel = document.getElementById("newModuleSelect");
+  const mod = getModuleById(state.newCategory, sel ? sel.value : "");
   if (applyDefaults && mod) {
-    document.getElementById("newTargetBeats").value = mod.default_target_beats;
-    document.getElementById("newMinWords").value = mod.default_min_words;
-    document.getElementById("newTargetWords").value = mod.default_target_words;
+    const modeEl = document.getElementById("newResearchMode");
+    if (modeEl) modeEl.value = defaultResearchModeFor(mod);
+    recomputeSizingFromTotal();
+  } else {
+    updateSizingPreview();
   }
+}
+
+function lockProjectSpec() {
+  const sel = document.getElementById("newModuleSelect");
+  const mod = getModuleById(state.newCategory, sel ? sel.value : "");
+  if (!mod) {
+    showToast("Select a locked Fiction or Nonfiction subgenre module first.", true);
+    return;
+  }
+  const total = Number(document.getElementById("newTotalTargetWords").value || 150000);
+  const beats = Number(document.getElementById("newTargetBeats").value || 180);
+  const minW = Number(document.getElementById("newMinWords").value || 750);
+  const tgtW = Number(document.getElementById("newTargetWords").value || 850);
+  const modeVal = document.getElementById("newResearchMode").value;
+  state.specLocked = true;
+  state.wizardStep = 2;
+  document.getElementById("wizardStep1").style.display = "none";
+  document.getElementById("wizardStep2").style.display = "flex";
+  document.getElementById("wizPill1").classList.remove("active");
+  document.getElementById("wizPill1").classList.add("done");
+  document.getElementById("wizPill2").classList.add("active");
+  document.getElementById("wizardStatusBadge").textContent = "Step 2 of 2: Spec Locked";
+  document.getElementById("lockedSpecBanner").innerHTML =
+    `<div><strong>LOCKED SPEC:</strong> ${escapeHtml(mod.category.toUpperCase())} &rarr; ${escapeHtml(mod.label)} ` +
+    `&middot; <strong>${total.toLocaleString()}w</strong> (${beats} beats @ ${minW}&ndash;${tgtW}w) ` +
+    `&middot; Mode: <span class="badge ok">${escapeHtml(modeVal)}</span></div>`;
+  document.getElementById("newTitle").focus();
+}
+
+function unlockProjectSpec() {
+  state.specLocked = false;
+  state.wizardStep = 1;
+  document.getElementById("wizardStep1").style.display = "flex";
+  document.getElementById("wizardStep2").style.display = "none";
+  document.getElementById("wizPill1").classList.add("active");
+  document.getElementById("wizPill1").classList.remove("done");
+  document.getElementById("wizPill2").classList.remove("active");
+  document.getElementById("wizardStatusBadge").textContent = "Step 1 of 2: Configure Spec";
+}
+
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const raw = String(reader.result || "");
+      const idx = raw.indexOf(",");
+      resolve(idx >= 0 ? raw.slice(idx + 1) : raw);
+    };
+    reader.onerror = () => reject(new Error("Failed to read file"));
+    reader.readAsDataURL(file);
+  });
 }
 
 function setBookCategory(cat, preferredModuleId = null) {
@@ -1331,7 +1603,7 @@ async function loadModules() {
   try {
     const res = await api("/api/v1/controller/modules");
     state.modules = res;
-    setNewCategory(res.default_category || "nonfiction", res.default_module || null, false);
+    setNewCategory(res.default_category || "nonfiction", res.default_module || null, true);
     if (state.activeBook) {
       setBookCategory(state.activeBook.book_category || "nonfiction", state.activeBook.genre_module || null);
     } else {
@@ -1454,6 +1726,10 @@ async function loadBooks() {
 }
 
 async function createBookProject() {
+  if (!state.specLocked) {
+    showToast("Complete Step 1 and lock your book spec first.", true);
+    return;
+  }
   const title = document.getElementById("newTitle").value.trim();
   const brief = document.getElementById("newBrief").value.trim();
   if (!title || !brief) {
@@ -1465,6 +1741,8 @@ async function createBookProject() {
     brief,
     book_category: state.newCategory,
     genre_module: document.getElementById("newModuleSelect").value,
+    research_mode: document.getElementById("newResearchMode").value,
+    total_target_words: Number(document.getElementById("newTotalTargetWords").value || 150000),
     style_guide: document.getElementById("newStyleGuide").value.trim(),
     voice_sample: document.getElementById("newVoiceSample").value.trim(),
     source_text: document.getElementById("newSourceText").value,
@@ -1474,11 +1752,22 @@ async function createBookProject() {
   };
   try {
     const res = await api("/api/v1/books", { method: "POST", body: JSON.stringify(payload) });
-    showToast(`Created book "${res.project.title}" (${res.project.target_beats} beats, ${res.project.min_words}w floor).`);
+    const fileInput = document.getElementById("newSourceFile");
+    if (fileInput && fileInput.files && fileInput.files.length > 0) {
+      const f = fileInput.files[0];
+      const b64 = await readFileAsBase64(f);
+      await api(`/api/v1/books/${encodeURIComponent(res.project.id)}/sources/upload`, {
+        method: "POST",
+        body: JSON.stringify({ filename: f.name, content_b64: b64 }),
+      });
+      fileInput.value = "";
+    }
+    showToast(`Created book "${res.project.title}" (${res.project.total_target_words.toLocaleString()}w target, ${res.project.target_beats} beats, mode: ${res.project.research_mode}).`);
     document.getElementById("newTitle").value = "";
     document.getElementById("newBrief").value = "";
     document.getElementById("newVoiceSample").value = "";
     document.getElementById("newSourceText").value = "";
+    unlockProjectSpec();
     state.activeBook = res.project;
     await loadBooks();
   } catch (err) {
@@ -1518,9 +1807,12 @@ function renderBookWorkspace(data) {
   const ap = data.autopilot || {};
   document.getElementById("activeBookMeta").innerHTML =
     `<div><strong>Beats:</strong> ${p.beats_committed || 0} / ${p.beats_total || p.target_beats} committed &middot; ` +
-    `<strong>Words:</strong> ${(p.total_words || 0).toLocaleString()} &middot; ` +
-    `<strong>Floor:</strong> ${p.min_words}&ndash;${p.target_words}w/beat</div>` +
+    `<strong>Words:</strong> ${(p.total_words || 0).toLocaleString()} / ${(p.total_target_words || (p.target_beats * p.target_words)).toLocaleString()} &middot; ` +
+    `<strong>Floor:</strong> ${p.min_words}&ndash;${p.target_words}w/beat &middot; ` +
+    `<strong>Mode:</strong> <span class="badge">${escapeHtml(p.research_mode || "assisted_research")}</span></div>` +
     `<div><strong>Autopilot:</strong> ${escapeHtml(ap.status || "idle")} ${ap.running ? "(RUNNING)" : ""} ${ap.error ? " — " + escapeHtml(ap.error) : ""}</div>`;
+
+  renderResearchDossier(p, data.source_coverage || null, data.source_documents || [], data.evidence_archive || []);
 
   const passed = new Set(p.passed_gates || []);
   const approved = new Set(p.approved_gates || []);
@@ -1584,6 +1876,144 @@ function showBeatDetail(b) {
   document.getElementById("beatInspectorMeta").textContent =
     `Chapter ${b.chapter_number} · Status: ${b.status} · Words: ${b.word_count || 0} · Objective: ${b.objective}`;
   document.getElementById("beatProseEditor").value = b.prose || b.pending_prose || "";
+  const pktBox = document.getElementById("beatPacketBox");
+  if (pktBox) pktBox.style.display = "none";
+}
+
+function renderResearchDossier(proj, cov, docs, evidence) {
+  const meta = document.getElementById("sourceCoverageMeta");
+  if (meta) {
+    if (!cov || !cov.docs_total) {
+      const warn = proj.research_mode === "source_locked"
+        ? ` <span class="badge bad">REQUIRED FOR SOURCE-LOCKED MODE</span>`
+        : "";
+      meta.innerHTML = `<div><strong>Coverage:</strong> 0 documents attached.${warn}</div>`;
+    } else {
+      const st = cov.all_complete ? "ok" : "";
+      meta.innerHTML =
+        `<div><strong>Documents:</strong> ${cov.docs_completed} / ${cov.docs_total} complete &middot; ` +
+        `<strong>Coverage:</strong> <span class="badge ${st}">${cov.percent_complete}%</span> ` +
+        `(${(cov.covered_chars || 0).toLocaleString()} / ${(cov.total_chars || 0).toLocaleString()} chars) &middot; ` +
+        `<strong>Corpus SHA256:</strong> <code>${escapeHtml((cov.corpus_sha256 || "").slice(0, 14))}</code></div>`;
+    }
+  }
+
+  const listEl = document.getElementById("sourceDocsList");
+  if (listEl) {
+    if (!docs.length) {
+      listEl.innerHTML = `<div style="font-size:12.5px;color:var(--muted);">Upload or paste research files above to build the frozen SHA-256 source index.</div>`;
+    } else {
+      listEl.innerHTML = docs.map(d =>
+        `<div class="beat-row">` +
+        `<div><strong>${escapeHtml(d.filename)}</strong> ` +
+        `<span style="font-size:12px;color:var(--muted);">SHA256:${escapeHtml((d.sha256 || "").slice(0, 10))} &middot; ${(d.char_count || 0).toLocaleString()} chars</span></div>` +
+        `<div class="row">` +
+        `<span class="badge ${d.completed ? "ok" : ""}">${d.percent_read || 0}% READ</span>` +
+        `<button type="button" class="btn danger small" onclick="deleteSourceDoc('${escapeHtml(d.doc_id)}')">Remove</button>` +
+        `</div></div>`
+      ).join("");
+    }
+  }
+
+  const bodyEl = document.getElementById("evidenceArchiveBody");
+  if (bodyEl) {
+    if (!evidence.length) {
+      bodyEl.innerHTML = `<tr><td colspan="4" style="color:var(--muted);">Run Multi-Doc READ Coverage to extract SHA-256 verified verbatim evidence records.</td></tr>`;
+    } else {
+      bodyEl.innerHTML = evidence.slice(0, 60).map(ev =>
+        `<tr>` +
+        `<td><code>${escapeHtml((ev.evidence_id || "").slice(0, 12))}</code>${ev.pinned ? ' <span class="badge ok">PIN</span>' : ""}</td>` +
+        `<td>${escapeHtml(ev.doc_filename || "")}</td>` +
+        `<td><span class="badge">${escapeHtml(ev.category || "")}</span></td>` +
+        `<td><div><strong>${escapeHtml(ev.claim_summary || "")}</strong></div>` +
+        `<div style="font-size:12px;opacity:0.9;margin-top:2px;">&ldquo;${escapeHtml((ev.verbatim_quote || "").slice(0, 220))}&rdquo;</div></td>` +
+        `</tr>`
+      ).join("");
+    }
+  }
+}
+
+async function uploadDossierFile() {
+  if (!state.activeBook) return;
+  const inp = document.getElementById("dossierFileInput");
+  if (!inp || !inp.files || !inp.files.length) {
+    showToast("Choose a source file to upload first.", true);
+    return;
+  }
+  const f = inp.files[0];
+  try {
+    const b64 = await readFileAsBase64(f);
+    await api(`/api/v1/books/${encodeURIComponent(state.activeBook.id)}/sources/upload`, {
+      method: "POST",
+      body: JSON.stringify({ filename: f.name, content_b64: b64 }),
+    });
+    inp.value = "";
+    showToast(`Attached frozen source "${f.name}". Run READ Coverage to index evidence.`);
+    await loadSelectedBook();
+  } catch (err) {
+    showToast("Upload source failed: " + err.message, true);
+  }
+}
+
+async function attachPastedSource() {
+  if (!state.activeBook) return;
+  const filename = document.getElementById("dossierDocName").value.trim() || "research_notes.txt";
+  const content_text = document.getElementById("dossierDocContent").value.trim();
+  if (!content_text) {
+    showToast("Paste source text before attaching.", true);
+    return;
+  }
+  try {
+    await api(`/api/v1/books/${encodeURIComponent(state.activeBook.id)}/sources`, {
+      method: "POST",
+      body: JSON.stringify({ filename, content_text }),
+    });
+    document.getElementById("dossierDocName").value = "";
+    document.getElementById("dossierDocContent").value = "";
+    showToast(`Attached source "${filename}". Run READ Coverage to index evidence.`);
+    await loadSelectedBook();
+  } catch (err) {
+    showToast("Attach source failed: " + err.message, true);
+  }
+}
+
+async function deleteSourceDoc(docId) {
+  if (!state.activeBook) return;
+  try {
+    await api(`/api/v1/books/${encodeURIComponent(state.activeBook.id)}/sources/${encodeURIComponent(docId)}`, {
+      method: "DELETE",
+    });
+    showToast("Removed source document and updated corpus digest.");
+    await loadSelectedBook();
+  } catch (err) {
+    showToast("Remove source failed: " + err.message, true);
+  }
+}
+
+async function inspectSelectedBeatPacket() {
+  if (!state.activeBook || !state.activeBeatIndex) {
+    showToast("Select a beat first to inspect its frozen BeatContextPacket.", true);
+    return;
+  }
+  const pktBox = document.getElementById("beatPacketBox");
+  try {
+    const res = await api(`/api/v1/books/${encodeURIComponent(state.activeBook.id)}/beats/${state.activeBeatIndex}/packet`);
+    const pkt = res.packet || {};
+    const summary = [
+      `LOTUS FROZEN BEAT CONTEXT PACKET (Beat #${pkt.beat_index} / ${pkt.total_beats})`,
+      `Packet SHA-256 : ${pkt.packet_sha256 || ""}`,
+      `Locked Module  : ${pkt.book_category} -> ${pkt.genre_module_label} (${pkt.genre_module_id})`,
+      `Research Mode  : ${pkt.research_mode} | Target Book: ${(pkt.total_target_words || 0).toLocaleString()}w`,
+      `Prompt Budget  : ${(res.prompt_chars || 0).toLocaleString()} chars | Prose Anchor: ${pkt.prose_anchor_words || 0}w`,
+      `Bounded Evidence IDs (${(pkt.evidence_ids || []).length}): ${(pkt.evidence_ids || []).slice(0, 8).map(x => x.slice(0, 10)).join(", ") || "None"}`,
+      `--- PROMPT PREVIEW ---`,
+      res.prompt_preview || "",
+    ].join("\n");
+    pktBox.textContent = summary;
+    pktBox.style.display = "block";
+  } catch (err) {
+    showToast("Inspect packet failed: " + err.message, true);
+  }
 }
 
 async function deleteSelectedBook() {

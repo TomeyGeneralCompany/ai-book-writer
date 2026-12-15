@@ -45,7 +45,27 @@ async def list_local_models() -> Dict[str, Any]:
 
 @router.get("/modules")
 async def list_writing_modules() -> Dict[str, Any]:
-    return {"ok": True, **get_module_catalog()}
+    return {
+        "ok": True,
+        **get_module_catalog(),
+        "research_modes": [
+            {
+                "id": "source_locked",
+                "label": "Source-Locked Nonfiction",
+                "description": "Requires attached source documents; deterministic grounding gate blocks unverified quotes, figures, and citations.",
+            },
+            {
+                "id": "assisted_research",
+                "label": "Assisted Research",
+                "description": "Uses attached research dossier & SHA-256 evidence archive; verifies direct quotes while allowing explanatory synthesis.",
+            },
+            {
+                "id": "creative_fiction",
+                "label": "Creative / Fiction",
+                "description": "Canon, characters, and timeline locked via Rolling State Ledger; creative invention permitted.",
+            },
+        ],
+    }
 
 
 @router.get("/events")

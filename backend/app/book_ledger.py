@@ -27,6 +27,18 @@ import uuid
 from typing import Any, Dict, List, Optional
 
 from .genre_modules import DEFAULT_BOOK_CATEGORY, DEFAULT_GENRE_MODULE, resolve_genre_module
+from .lotus_context import (
+    compute_evidence_id,
+    covered_char_count,
+    default_research_mode_for_module,
+    extract_keywords,
+    first_unread_offset,
+    is_document_complete,
+    merge_ranges,
+    normalize_research_mode,
+    score_relevance,
+    sha256_text,
+)
 from .style_gate import count_words
 
 DEFAULT_DB_PATH = Path(
@@ -103,6 +115,8 @@ CREATE TABLE IF NOT EXISTS book_projects (
     source_digest TEXT NOT NULL DEFAULT '',
     read_cursor INTEGER NOT NULL DEFAULT 0,
     notes_json TEXT NOT NULL DEFAULT '[]',
+    total_target_words INTEGER NOT NULL DEFAULT 150000,
+    research_mode TEXT NOT NULL DEFAULT 'assisted_research',
     target_beats INTEGER NOT NULL DEFAULT 180,
     min_words INTEGER NOT NULL DEFAULT 750,
     target_words INTEGER NOT NULL DEFAULT 850,
@@ -188,7 +202,41 @@ CREATE TABLE IF NOT EXISTS qwen_controller_events (
 
 CREATE INDEX IF NOT EXISTS idx_state_ledger_project ON state_ledger(project_id, category);
 CREATE INDEX IF NOT EXISTS idx_book_beats_status ON book_beats(project_id, status, beat_index);
+CREATE TABLE IF NOT EXISTS source_documents (
+    doc_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    char_count INTEGER NOT NULL DEFAULT 0,
+    byte_count INTEGER NOT NULL DEFAULT 0,
+    content_text TEXT NOT NULL DEFAULT '',
+    read_ranges_json TEXT NOT NULL DEFAULT '[]',
+    completed INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (project_id) REFERENCES book_projects(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS evidence_archive (
+    evidence_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    doc_id TEXT NOT NULL DEFAULT '',
+    doc_filename TEXT NOT NULL DEFAULT '',
+    doc_sha256 TEXT NOT NULL DEFAULT '',
+    start_offset INTEGER NOT NULL DEFAULT 0,
+    end_offset INTEGER NOT NULL DEFAULT 0,
+    category TEXT NOT NULL DEFAULT 'source_fact',
+    claim_summary TEXT NOT NULL,
+    verbatim_quote TEXT NOT NULL DEFAULT '',
+    keywords_json TEXT NOT NULL DEFAULT '[]',
+    pinned INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (project_id) REFERENCES book_projects(id) ON DELETE CASCADE
+);
+
 CREATE INDEX IF NOT EXISTS idx_controller_events_proj ON qwen_controller_events(project_id, id);
+CREATE INDEX IF NOT EXISTS idx_source_docs_proj ON source_documents(project_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_evidence_archive_proj ON evidence_archive(project_id, pinned, created_at);
 """
 
 
@@ -239,6 +287,8 @@ class BookLedgerStore:
                 ("voice_sample", "TEXT NOT NULL DEFAULT ''"),
                 ("book_category", "TEXT NOT NULL DEFAULT 'nonfiction'"),
                 ("genre_module", "TEXT NOT NULL DEFAULT 'economics_political_economy'"),
+                ("total_target_words", "INTEGER NOT NULL DEFAULT 150000"),
+                ("research_mode", "TEXT NOT NULL DEFAULT 'assisted_research'"),
                 ("source_text", "TEXT NOT NULL DEFAULT ''"),
                 ("source_digest", "TEXT NOT NULL DEFAULT ''"),
                 ("read_cursor", "INTEGER NOT NULL DEFAULT 0"),
@@ -484,6 +534,8 @@ class BookLedgerStore:
         genre_module: Optional[str] = None,
         genre: str = "",
         source_text: str = "",
+        total_target_words: Optional[int] = None,
+        research_mode: Optional[str] = None,
         target_beats: int = 180,
         min_words: int = 750,
         target_words: int = 850,
@@ -496,11 +548,14 @@ class BookLedgerStore:
             genre_module,
             strict=bool(book_category or genre_module),
         )
+        rmode = normalize_research_mode(research_mode, mod)
         tb = max(8, min(300, int(target_beats)))
         mw = max(100, min(1000, int(min_words)))
         tw = max(mw, min(1200, int(target_words)))
         pa = max(500, min(3000, int(prose_anchor_words)))
-        src_digest = compute_source_digest(brief, style_guide, source_text)
+        ttw = max(2000, min(250_000, int(total_target_words or (tb * tw))))
+        cleaned_src = (source_text or "").strip()
+        src_digest = compute_source_digest(brief, style_guide, cleaned_src)
         conn = self._connect()
         try:
             conn.execute(
@@ -508,10 +563,11 @@ class BookLedgerStore:
                 INSERT INTO book_projects (
                     id, title, brief, style_guide, voice_sample, book_category, genre_module, genre,
                     source_text, source_digest,
-                    read_cursor, notes_json, target_beats, min_words, target_words,
+                    read_cursor, notes_json, total_target_words, research_mode,
+                    target_beats, min_words, target_words,
                     prose_anchor_words, passed_gates_json, approved_gates_json,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '[]', ?, ?, ?, ?, '[]', '[]', ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '[]', ?, ?, ?, ?, ?, ?, '[]', '[]', ?, ?)
                 """,
                 (
                     pid,
@@ -522,8 +578,10 @@ class BookLedgerStore:
                     mod.category,
                     mod.id,
                     mod.label,
-                    source_text.strip(),
+                    cleaned_src,
                     src_digest,
+                    ttw,
+                    rmode,
                     tb,
                     mw,
                     tw,
@@ -536,6 +594,8 @@ class BookLedgerStore:
         finally:
             if self._mem_conn is None:
                 conn.close()
+        if cleaned_src:
+            self.add_source_document(pid, filename="initial_source_notes.txt", content_text=cleaned_src, revoke_gates=False)
         return self.get_project(pid)  # type: ignore[return-value]
 
     def update_project_source(
@@ -588,6 +648,27 @@ class BookLedgerStore:
         finally:
             if self._mem_conn is None:
                 conn.close()
+
+        if source_text is not None:
+            conn2 = self._connect()
+            try:
+                conn2.execute(
+                    "DELETE FROM source_documents WHERE project_id = ? AND filename = ?",
+                    (project_id, "initial_source_notes.txt"),
+                )
+                conn2.commit()
+            finally:
+                if self._mem_conn is None:
+                    conn2.close()
+            if new_source:
+                self.add_source_document(
+                    project_id,
+                    filename="initial_source_notes.txt",
+                    content_text=new_source,
+                    revoke_gates=False,
+                )
+            else:
+                self._recompute_project_corpus_digest(project_id, revoke_gates=False)
 
         if changed:
             self.record_event(
@@ -676,6 +757,8 @@ class BookLedgerStore:
         d["genre_module"] = mod.id
         d["genre"] = mod.label
         d["module_spec"] = mod.to_dict()
+        d["research_mode"] = d.get("research_mode") or default_research_mode_for_module(mod)
+        d["total_target_words"] = int(d.get("total_target_words") or (int(d.get("target_beats") or 180) * int(d.get("target_words") or 850)))
         return d
 
     def mark_gate_passed(
@@ -1125,6 +1208,422 @@ class BookLedgerStore:
             )
             conn.commit()
             return cur.rowcount > 0
+        finally:
+            if self._mem_conn is None:
+                conn.close()
+
+
+    # ------------------------------------------------------------------
+    # LOTUS Multi-Document Source Coverage & SHA-256 Evidence Archive
+    # ------------------------------------------------------------------
+
+    def _recompute_project_corpus_digest(self, project_id: str, *, revoke_gates: bool = True) -> str:
+        conn = self._connect()
+        try:
+            proj_row = conn.execute(
+                "SELECT brief, style_guide, source_text FROM book_projects WHERE id = ?",
+                (project_id,),
+            ).fetchone()
+            if not proj_row:
+                return ""
+            doc_rows = conn.execute(
+                "SELECT filename, sha256 FROM source_documents WHERE project_id = ? ORDER BY created_at ASC, rowid ASC",
+                (project_id,),
+            ).fetchall()
+            corpus_sig = "|".join(f"{r['filename']}:{r['sha256']}" for r in doc_rows)
+            new_digest = compute_source_digest(
+                proj_row["brief"],
+                proj_row["style_guide"],
+                corpus_sig or (proj_row["source_text"] or ""),
+            )
+            now = _now()
+            if revoke_gates:
+                conn.execute(
+                    """
+                    UPDATE book_projects
+                    SET source_digest = ?, passed_gates_json = '[]', approved_gates_json = '[]', updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (new_digest, now, project_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE book_projects SET source_digest = ?, updated_at = ? WHERE id = ?",
+                    (new_digest, now, project_id),
+                )
+            conn.commit()
+            return new_digest
+        finally:
+            if self._mem_conn is None:
+                conn.close()
+
+    def add_source_document(
+        self,
+        project_id: str,
+        *,
+        filename: str,
+        content_text: str,
+        revoke_gates: bool = True,
+    ) -> Dict[str, Any]:
+        cleaned = (content_text or "").strip()
+        if not cleaned:
+            raise ValueError("Source document content cannot be empty.")
+        safe_name = (filename or "research_source.txt").strip()[:160]
+        doc_sha = sha256_text(cleaned)
+        doc_id = str(uuid.uuid4())
+        now = _now()
+        conn = self._connect()
+        try:
+            # Deduplicate identical content within same project
+            existing = conn.execute(
+                "SELECT * FROM source_documents WHERE project_id = ? AND sha256 = ?",
+                (project_id, doc_sha),
+            ).fetchone()
+            if existing:
+                return self._hydrate_source_doc(existing, include_content=False)
+            conn.execute(
+                """
+                INSERT INTO source_documents (
+                    doc_id, project_id, filename, sha256, char_count, byte_count,
+                    content_text, read_ranges_json, completed, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, '[]', 0, ?, ?)
+                """,
+                (
+                    doc_id,
+                    project_id,
+                    safe_name,
+                    doc_sha,
+                    len(cleaned),
+                    len(cleaned.encode("utf-8")),
+                    cleaned,
+                    now,
+                    now,
+                ),
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM source_documents WHERE doc_id = ?", (doc_id,)).fetchone()
+        finally:
+            if self._mem_conn is None:
+                conn.close()
+        self._recompute_project_corpus_digest(project_id, revoke_gates=revoke_gates)
+        return self._hydrate_source_doc(row, include_content=False)
+
+    def _hydrate_source_doc(self, row: sqlite3.Row, *, include_content: bool = False) -> Dict[str, Any]:
+        d = dict(row)
+        ranges = json.loads(d.get("read_ranges_json") or "[]")
+        char_count = int(d.get("char_count") or 0)
+        covered = covered_char_count(char_count, ranges)
+        d["read_ranges"] = merge_ranges(ranges)
+        d["first_unread_offset"] = first_unread_offset(char_count, ranges)
+        d["covered_chars"] = covered
+        d["percent_read"] = round((covered / char_count) * 100.0, 1) if char_count > 0 else 100.0
+        d["completed"] = bool(is_document_complete(char_count, ranges))
+        if not include_content:
+            d.pop("content_text", None)
+        return d
+
+    def list_source_documents(self, project_id: str, *, include_content: bool = False) -> List[Dict[str, Any]]:
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT * FROM source_documents WHERE project_id = ? ORDER BY created_at ASC, rowid ASC",
+                (project_id,),
+            ).fetchall()
+            return [self._hydrate_source_doc(r, include_content=include_content) for r in rows]
+        finally:
+            if self._mem_conn is None:
+                conn.close()
+
+    def get_source_document(self, project_id: str, doc_id: str, *, include_content: bool = True) -> Optional[Dict[str, Any]]:
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT * FROM source_documents WHERE project_id = ? AND doc_id = ?",
+                (project_id, doc_id),
+            ).fetchone()
+            return self._hydrate_source_doc(row, include_content=include_content) if row else None
+        finally:
+            if self._mem_conn is None:
+                conn.close()
+
+    def delete_source_document(self, project_id: str, doc_id: str) -> bool:
+        conn = self._connect()
+        try:
+            conn.execute("DELETE FROM evidence_archive WHERE project_id = ? AND doc_id = ?", (project_id, doc_id))
+            cur = conn.execute("DELETE FROM source_documents WHERE project_id = ? AND doc_id = ?", (project_id, doc_id))
+            conn.commit()
+            deleted = cur.rowcount > 0
+        finally:
+            if self._mem_conn is None:
+                conn.close()
+        if deleted:
+            self._recompute_project_corpus_digest(project_id, revoke_gates=True)
+        return deleted
+
+    def record_document_read_range(self, project_id: str, doc_id: str, start: int, end: int) -> Dict[str, Any]:
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT * FROM source_documents WHERE project_id = ? AND doc_id = ?",
+                (project_id, doc_id),
+            ).fetchone()
+            if not row:
+                raise ValueError(f"Unknown source document '{doc_id}'")
+            # LOTUS assertUnchanged check: verify SHA-256 of stored content matches frozen digest
+            actual_sha = sha256_text(row["content_text"] or "")
+            if actual_sha != row["sha256"]:
+                raise ValueError(f"SOURCE_CHANGED_DURING_READ: {row['filename']}")
+            char_count = int(row["char_count"] or 0)
+            ranges = json.loads(row["read_ranges_json"] or "[]")
+            ranges.append([max(0, int(start)), min(char_count, int(end))])
+            merged = merge_ranges(ranges)
+            done = 1 if is_document_complete(char_count, merged) else 0
+            conn.execute(
+                """
+                UPDATE source_documents
+                SET read_ranges_json = ?, completed = ?, updated_at = ?
+                WHERE project_id = ? AND doc_id = ?
+                """,
+                (json.dumps(merged), done, _now(), project_id, doc_id),
+            )
+            conn.commit()
+            updated = conn.execute("SELECT * FROM source_documents WHERE doc_id = ?", (doc_id,)).fetchone()
+            return self._hydrate_source_doc(updated, include_content=False)
+        finally:
+            if self._mem_conn is None:
+                conn.close()
+
+    def get_source_coverage_status(self, project_id: str) -> Dict[str, Any]:
+        docs = self.list_source_documents(project_id, include_content=False)
+        total_docs = len(docs)
+        completed_docs = sum(1 for d in docs if d["completed"])
+        total_chars = sum(int(d["char_count"]) for d in docs)
+        covered_chars = sum(int(d["covered_chars"]) for d in docs)
+        corpus_sha = sha256_text("|".join(f"{d['filename']}:{d['sha256']}" for d in docs)) if docs else ""
+        pct = round((covered_chars / total_chars) * 100.0, 1) if total_chars > 0 else 100.0
+        return {
+            "docs_total": total_docs,
+            "docs_completed": completed_docs,
+            "all_complete": (total_docs == 0) or (completed_docs == total_docs),
+            "total_chars": total_chars,
+            "covered_chars": covered_chars,
+            "percent_complete": pct,
+            "corpus_sha256": corpus_sha,
+            "documents": docs,
+        }
+
+    def add_evidence_record(
+        self,
+        project_id: str,
+        *,
+        doc_id: str,
+        doc_filename: str,
+        doc_sha256: str,
+        start_offset: int,
+        end_offset: int,
+        category: str,
+        claim_summary: str,
+        verbatim_quote: str = "",
+        pinned: bool = False,
+    ) -> Dict[str, Any]:
+        cat = category if category in LEDGER_CATEGORIES else "source_fact"
+        claim = (claim_summary or "").strip()[:1200]
+        quote = (verbatim_quote or "").strip()[:450]
+        eid = compute_evidence_id(
+            doc_sha256=doc_sha256,
+            start_offset=start_offset,
+            end_offset=end_offset,
+            category=cat,
+            claim_summary=claim,
+            verbatim_quote=quote,
+        )
+        kws = extract_keywords(f"{claim} {quote} {doc_filename}")
+        now = _now()
+        conn = self._connect()
+        try:
+            conn.execute(
+                """
+                INSERT INTO evidence_archive (
+                    evidence_id, project_id, doc_id, doc_filename, doc_sha256,
+                    start_offset, end_offset, category, claim_summary, verbatim_quote,
+                    keywords_json, pinned, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(evidence_id) DO UPDATE SET
+                    pinned = MAX(pinned, excluded.pinned)
+                """,
+                (
+                    eid,
+                    project_id,
+                    doc_id,
+                    doc_filename[:160],
+                    doc_sha256,
+                    int(start_offset),
+                    int(end_offset),
+                    cat,
+                    claim,
+                    quote,
+                    json.dumps(kws),
+                    1 if pinned else 0,
+                    now,
+                ),
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM evidence_archive WHERE evidence_id = ?", (eid,)).fetchone()
+            return self._hydrate_evidence(row)
+        finally:
+            if self._mem_conn is None:
+                conn.close()
+
+    def _hydrate_evidence(self, row: sqlite3.Row) -> Dict[str, Any]:
+        d = dict(row)
+        d["keywords"] = json.loads(d.get("keywords_json") or "[]")
+        d["pinned"] = bool(d.get("pinned", 0))
+        expected = compute_evidence_id(
+            doc_sha256=d.get("doc_sha256") or "",
+            start_offset=int(d.get("start_offset") or 0),
+            end_offset=int(d.get("end_offset") or 0),
+            category=d.get("category") or "source_fact",
+            claim_summary=d.get("claim_summary") or "",
+            verbatim_quote=d.get("verbatim_quote") or "",
+        )
+        d["integrity_ok"] = (expected == d.get("evidence_id"))
+        return d
+
+    def list_evidence_records(self, project_id: str, *, limit: int = 200) -> List[Dict[str, Any]]:
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT * FROM evidence_archive WHERE project_id = ? ORDER BY pinned DESC, created_at DESC LIMIT ?",
+                (project_id, max(1, min(500, int(limit)))),
+            ).fetchall()
+            return [self._hydrate_evidence(r) for r in rows]
+        finally:
+            if self._mem_conn is None:
+                conn.close()
+
+    def retrieve_bounded_evidence(
+        self,
+        project_id: str,
+        *,
+        query_text: str,
+        priority_categories: Sequence[str] = (),
+        max_records: int = 18,
+        max_chars: int = 7500,
+    ) -> List[Dict[str, Any]]:
+        """LOTUS ControllerEvidenceArchive.retrieveBounded: returns SHA-256-verified records capped to a strict budget."""
+        all_recs = self.list_evidence_records(project_id, limit=400)
+        if not all_recs:
+            return []
+        q_tokens = extract_keywords(query_text, max_terms=28)
+        prio_set = set(priority_categories or ())
+        scored: List[Tuple[int, int, Dict[str, Any]]] = []
+        for idx, rec in enumerate(all_recs):
+            if not rec.get("integrity_ok", False):
+                raise ValueError(f"Evidence archive SHA-256 integrity mismatch for {rec.get('evidence_id')}")
+            s = 1000 if rec.get("pinned") else 0
+            if rec.get("category") in prio_set:
+                s += 3
+            s += score_relevance(q_tokens, f"{rec.get('claim_summary', '')} {rec.get('verbatim_quote', '')} {rec.get('doc_filename', '')}")
+            scored.append((s, -idx, rec))
+        scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+
+        selected: List[Dict[str, Any]] = []
+        chars = 0
+        for _score, _ord, rec in scored:
+            if len(selected) >= max_records:
+                break
+            est = len(rec.get("claim_summary") or "") + len(rec.get("verbatim_quote") or "") + 64
+            if chars + est > max_chars and selected:
+                continue
+            selected.append(rec)
+            chars += est
+        return selected
+
+    def get_all_corpus_texts(self, project_id: str) -> Tuple[List[str], List[str]]:
+        """Return (raw_source_doc_texts, archived_evidence_quotes) for deterministic grounding verification."""
+        docs = self.list_source_documents(project_id, include_content=True)
+        doc_texts = [d.get("content_text") or "" for d in docs if d.get("content_text")]
+        proj = self.get_project(project_id)
+        if proj and proj.get("source_text") and not doc_texts:
+            doc_texts.append(proj["source_text"])
+        ev_recs = self.list_evidence_records(project_id, limit=500)
+        ev_quotes = [
+            f"{r.get('verbatim_quote', '')} {r.get('claim_summary', '')}"
+            for r in ev_recs
+        ]
+        # Also include locked ledger entries as verified project canon
+        for entry in self.list_ledger_entries(project_id, locked_only=True):
+            ev_quotes.append(f"{entry.get('source_quote', '')} {entry.get('entry_value', '')}")
+        return doc_texts, ev_quotes
+
+    def render_scoped_ledger_prompt(
+        self,
+        project_id: str,
+        *,
+        query_text: str,
+        priority_categories: Sequence[str] = (),
+        max_entries: int = 36,
+        max_chars: int = 6500,
+    ) -> str:
+        """Beat-scoped Rolling State Ledger retrieval so 200k-word books never overflow Qwen's context window."""
+        entries = self.list_ledger_entries(project_id, locked_only=True)
+        if not entries:
+            return "(No locked ledger entries yet.)"
+        q_tokens = extract_keywords(query_text, max_terms=24)
+        prio_set = set(priority_categories or ())
+        scored: List[Tuple[int, int, Dict[str, Any]]] = []
+        for idx, e in enumerate(entries):
+            # Beat 0 entries are foundational global canon -> always high priority
+            s = 50 if int(e.get("introduced_at_beat") or 0) == 0 else 0
+            if e.get("category") in prio_set:
+                s += 4
+            s += score_relevance(q_tokens, f"{e.get('entry_key', '')} {e.get('entry_value', '')} {e.get('depends_on', '')}")
+            scored.append((s, -idx, e))
+        scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+
+        lines: List[str] = []
+        chars = 0
+        for _score, _ord, e in scored[:max_entries]:
+            dep = f" [depends on: {e['depends_on']}]" if e.get("depends_on") else ""
+            beat_tag = f" (beat {e['introduced_at_beat']})" if e.get("introduced_at_beat") else ""
+            quote_tag = f' [quote: "{e["source_quote"][:120]}"]' if e.get("source_quote") else ""
+            line = f"- [{e['category'].upper()}] {e['entry_key']}{beat_tag}: {e['entry_value']}{dep}{quote_tag}"
+            if chars + len(line) + 1 > max_chars and lines:
+                break
+            lines.append(line)
+            chars += len(line) + 1
+        return "\n".join(lines)
+
+    def get_chapter_arc_summary(self, project_id: str, *, before_beat_index: int, max_chars: int = 1600) -> str:
+        """Compact controller-held progress tracker across chapters so Qwen knows structural position."""
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                """
+                SELECT beat_index, chapter_number, title, objective, word_count
+                FROM book_beats
+                WHERE project_id = ? AND status = 'committed' AND beat_index < ?
+                ORDER BY beat_index ASC
+                """,
+                (project_id, int(before_beat_index)),
+            ).fetchall()
+            if not rows:
+                return ""
+            # Group older chapters into 1-line chapter headings; list last 6 committed beats verbatim
+            recent = rows[-6:]
+            older = rows[:-6]
+            lines: List[str] = []
+            if older:
+                by_ch: Dict[int, List[str]] = {}
+                for r in older:
+                    ch = int(r["chapter_number"])
+                    by_ch.setdefault(ch, []).append(str(r["title"]))
+                for ch, titles in sorted(by_ch.items()):
+                    lines.append(f"Ch {ch} completed ({len(titles)} beats): {titles[0]} -> {titles[-1]}")
+            for r in recent:
+                lines.append(f"Beat #{r['beat_index']} (Ch {r['chapter_number']}, {r['word_count']}w): {r['title']} — {str(r['objective'])[:110]}")
+            text = "\n".join(lines)
+            return text[-max_chars:]
         finally:
             if self._mem_conn is None:
                 conn.close()

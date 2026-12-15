@@ -788,6 +788,21 @@ class TestWaltControllerLifecycle(unittest.TestCase):
         self.assertIn('id="bookModuleSelect"', html)
         self.assertIn('/api/v1/controller/modules', html)
 
+        # Pre-Prompt 2-Step Configuration Wizard + Research Dossier + Beat Packet Inspector
+        for token in (
+            'id="wizardStep1"',
+            'id="wizardStep2"',
+            'id="newTotalTargetWords"',
+            'id="newResearchMode"',
+            'onclick="lockProjectSpec()"',
+            '/sources/upload',
+            'id="sourceCoverageMeta"',
+            'id="evidenceArchiveBody"',
+            '/packet',
+            'id="beatPacketBox"',
+        ):
+            self.assertIn(token, html)
+
         # Brand assets exist and are valid PNGs
         for asset in ("logo.png", "seal.png"):
             p = BACKEND_DIR / "app" / "brand" / asset
@@ -897,6 +912,228 @@ class TestWaltControllerLifecycle(unittest.TestCase):
         self.assertFalse(rejected_econ["passed"])
         codes = [v["code"] for v in rejected_econ["lint_report"]["violations"]]
         self.assertIn("BULLET_CRUTCH_IN_NARRATIVE", codes)
+
+
+    def test_lotus_multi_doc_source_coverage_evidence_archive_and_beat_packet(self):
+        """Verify LOTUS ControllerSourceCoverage, SHA-256 Evidence Archive, Book Sizing, and frozen BeatContextPacket."""
+        import base64
+        from app.genre_modules import resolve_genre_module
+        from app.lotus_context import compute_book_sizing, decode_uploaded_source, render_beat_packet_prompt
+
+        econ_mod = resolve_genre_module("nonfiction", "economics_political_economy", strict=True)
+        for target_total in (10_000, 50_000, 150_000, 200_000):
+            clamped, beats, min_w, tgt_w = compute_book_sizing(target_total, econ_mod)
+            self.assertGreaterEqual(beats, 8)
+            self.assertLessEqual(beats, 300)
+            self.assertGreaterEqual(min_w, 100)
+            self.assertLessEqual(tgt_w, 1200)
+            self.assertEqual(clamped, target_total)
+
+        # Source-Locked project with zero sources MUST fail closed before CONCEPT
+        proj = self.ledger.create_project(
+            title="Monetary Plumbing of the Atlantic",
+            brief="An empirical analysis of dollar liquidity, reserve balances, and cross-border clearing houses.",
+            book_category="nonfiction",
+            genre_module="economics_political_economy",
+            research_mode="source_locked",
+            total_target_words=100_000,
+            target_beats=12,
+            min_words=220,
+            target_words=300,
+        )
+        pid = proj["id"]
+        with self.assertRaises(ControllerPolicyError) as ctx:
+            asyncio.run(self.controller.run_concept_gate(pid, client=FakeOllamaClient(['{"themes": ["x"]}'])))
+        self.assertEqual(ctx.exception.code, "SOURCE_DOSSIER_REQUIRED")
+
+        # Attach 2 distinct source documents (one direct, one base64 upload decoded via decode_uploaded_source)
+        doc1_text = (
+            "Federal Reserve swap lines reached $583 billion during the fourth quarter of 2008. "
+            "Central bank balance sheets expanded to backstop wholesale eurodollar funding across London and Zurich."
+        )
+        doc2_raw = (
+            "Clearing House Interbank Payments System settled 1.5 trillion dollars daily across participating member banks. "
+            "Settlement liquidity depended on intraday collateral postings rather than static textbook reserve multipliers."
+        )
+        decoded_doc2 = decode_uploaded_source(
+            "chips_clearing_report.txt",
+            base64.b64encode(doc2_raw.encode("utf-8")).decode("ascii"),
+        )
+        d1 = self.ledger.add_source_document(pid, filename="fed_swaps_2008.txt", content_text=doc1_text)
+        d2 = self.ledger.add_source_document(pid, filename="chips_clearing_report.txt", content_text=decoded_doc2)
+        self.assertNotEqual(d1["sha256"], d2["sha256"])
+
+        cov_before = self.ledger.get_source_coverage_status(pid)
+        self.assertEqual(cov_before["docs_total"], 2)
+        self.assertFalse(cov_before["all_complete"])
+
+        # Run multi-doc READ stage: include 1 valid verbatim quote + 1 hallucinated quote per doc
+        fake_read = FakeOllamaClient([
+            json.dumps({
+                "facts": [
+                    {
+                        "category": "metric",
+                        "key": "Fed swap peak 2008",
+                        "statement": "Swap lines peaked at $583 billion in Q4 2008.",
+                        "quote": "Federal Reserve swap lines reached $583 billion during the fourth quarter of 2008.",
+                    },
+                    {
+                        "category": "metric",
+                        "key": "Hallucinated stat",
+                        "statement": "Invented trillion dollar loan.",
+                        "quote": "This quote does not exist anywhere in doc1.",
+                    },
+                ]
+            }),
+            json.dumps({
+                "facts": [
+                    {
+                        "category": "fact",
+                        "key": "CHIPS daily settlement",
+                        "statement": "CHIPS settled 1.5 trillion dollars daily via intraday collateral.",
+                        "quote": "Clearing House Interbank Payments System settled 1.5 trillion dollars daily across participating member banks.",
+                    }
+                ]
+            }),
+        ])
+        read_res = asyncio.run(self.controller.read_source_chunks(pid, client=fake_read))
+        self.assertTrue(read_res["completed"])
+        self.assertEqual(read_res["facts_added"], 2)
+        self.assertEqual(read_res["evidence_added"], 2)
+        self.assertTrue(read_res["coverage"]["all_complete"])
+        self.assertEqual(read_res["coverage"]["docs_completed"], 2)
+        self.assertEqual(read_res["coverage"]["percent_complete"], 100.0)
+
+        ev_list = self.ledger.list_evidence_records(pid)
+        self.assertEqual(len(ev_list), 2)
+        self.assertTrue(all(len(e["evidence_id"]) >= 16 for e in ev_list))
+
+        # Populate a large ledger (50 entries) to verify BeatContextPacket stays strictly bounded
+        for i in range(50):
+            self.ledger.upsert_ledger_entry(
+                pid,
+                category="definition",
+                entry_key=f"Auxiliary term {i}",
+                entry_value=("Extended institutional definition about collateral haircuts and clearing cycles. " * 4),
+                introduced_at_beat=1,
+                locked=True,
+            )
+
+        for gate in ("concept", "outline", "beat_plan"):
+            self.ledger.mark_gate_passed(pid, gate, auto_approve=True)
+        self.ledger.save_beat_plan(
+            pid,
+            [
+                {
+                    "beat_index": 1,
+                    "chapter_number": 1,
+                    "title": "Eurodollar Swap Lines",
+                    "objective": "Explain how Federal Reserve swap lines and CHIPS settlement stabilized funding in 2008.",
+                    "is_narrative": True,
+                    "is_final": True,
+                }
+            ],
+        )
+
+        packet = self.controller.build_beat_packet(pid, 1)
+        self.assertEqual(len(packet.packet_sha256), 64)
+        self.assertEqual(packet.research_mode, "source_locked")
+        self.assertEqual(packet.total_target_words, 100_000)
+        self.assertEqual(len(packet.evidence_ids), 2)
+        self.assertLessEqual(len(packet.scoped_ledger_text), 7000)
+        self.assertLessEqual(len(packet.bounded_evidence_text), 8000)
+        rendered = render_beat_packet_prompt(packet)
+        self.assertIn("SHA-256 VERIFIED EVIDENCE ARCHIVE", rendered)
+        self.assertIn("$583 billion", rendered)
+
+    def test_lotus_nonfiction_grounding_gate_blocks_hallucinated_quotes_and_figures(self):
+        """Verify LOTUS Grounding Gate rejects unverified quotes & statistics in source_locked mode and logs SHA-256 receipts."""
+        proj = self.ledger.create_project(
+            title="Industrial Trade Balances",
+            brief="Empirical examination of industrial output, tariff schedules, and capital investment.",
+            book_category="nonfiction",
+            genre_module="economics_political_economy",
+            research_mode="source_locked",
+            total_target_words=50_000,
+            target_beats=10,
+            min_words=180,
+            target_words=240,
+        )
+        pid = proj["id"]
+        src = (
+            "Manufacturing capital expenditure rose 14.5% between 1991 and 1996, reaching $420 billion across Great Lakes plants. "
+            'Treasury analyst Robert Vance wrote in 1997 that "domestic machine tool capacity remained the decisive anchor of industrial resilience." '
+            "Port customs ledgers confirmed steady export volume throughout the decade."
+        )
+        doc = self.ledger.add_source_document(pid, filename="great_lakes_1997.txt", content_text=src)
+        self.ledger.record_document_read_range(pid, doc["doc_id"], 0, len(src))
+        self.ledger.add_evidence_record(
+            pid,
+            doc_id=doc["doc_id"],
+            doc_filename=doc["filename"],
+            doc_sha256=doc["sha256"],
+            start_offset=0,
+            end_offset=len(src),
+            category="quote",
+            claim_summary="Robert Vance quote on machine tool capacity",
+            verbatim_quote="domestic machine tool capacity remained the decisive anchor of industrial resilience.",
+            pinned=True,
+        )
+        for gate in ("read", "concept", "outline", "beat_plan"):
+            self.ledger.mark_gate_passed(pid, gate, auto_approve=True)
+        self.ledger.save_beat_plan(
+            pid,
+            [
+                {
+                    "beat_index": 1,
+                    "chapter_number": 1,
+                    "title": "Capital Expenditure Trends",
+                    "objective": "Detail the Great Lakes industrial investment wave using verified figures.",
+                    "is_narrative": True,
+                    "is_final": True,
+                }
+            ],
+        )
+
+        # Attempt 1: clean prose style, BUT fabricates a direct quote and invents $980 billion + 67.2%
+        hallucinated_prose = (
+            'Analysts falsely claimed that "globalized equity swaps eliminated every regional factory bottleneck overnight." '
+            "Regional plant investment supposedly surged 67.2% to $980 billion across northern ports during the mid-decade expansion. "
+            "Customs officers recorded higher freight manifests across inland shipping lanes while rail yards added fresh sidings for steel coils. "
+            "Municipal treasuries adjusted bond schedules as foundry payrolls expanded across county lines and regional banks expanded commercial credit lines. "
+        ) * 4
+
+        # Attempt 2: grounded strictly in the verified source dossier ($420 billion, 14.5%, exact verbatim quote)
+        grounded_prose = (
+            "Manufacturing capital expenditure rose 14.5% across Great Lakes plants and reached $420 billion during the expansion window. "
+            'Robert Vance noted that "domestic machine tool capacity remained the decisive anchor of industrial resilience." '
+            "Port customs ledgers confirmed steady export volume as regional machine shops delivered heavy tooling to automotive and rail assemblies. "
+            "Plant managers coordinated supplier schedules with inland lake carriers to keep steel deliveries moving on predictable quarterly intervals. "
+        ) * 4
+
+        fake = FakeOllamaClient([hallucinated_prose, grounded_prose])
+        res = asyncio.run(self.controller.draft_beat_with_gates(pid, 1, client=fake))
+        self.assertTrue(res["committed"])
+        self.assertEqual(res["attempts"], 2)
+        self.assertFalse(res["attempt_history"][0]["grounding_passed"])
+        self.assertIn("UNGROUNDED_DIRECT_QUOTE", res["attempt_history"][0]["grounding_violations"])
+        self.assertIn("UNGROUNDED_STATISTIC", res["attempt_history"][0]["grounding_violations"])
+        self.assertTrue(res["grounding_report"]["passed"])
+
+        # Verify grounding_rejected SHA-256 receipt was logged
+        events = self.ledger.list_events(project_id=pid, limit=20)
+        self.assertTrue(any(e["event"] == "grounding_rejected" for e in events))
+
+        # Verify edit_beat_with_gates ALSO blocks hallucinated direct quotes and preserves original prose
+        bad_edit = FakeOllamaClient([hallucinated_prose])
+        edit_res = asyncio.run(
+            self.controller.edit_beat_with_gates(pid, 1, instructions="Tighten opening.", client=bad_edit)
+        )
+        self.assertFalse(edit_res["committed"])
+        self.assertFalse(edit_res["grounding_report"]["passed"])
+        preserved = self.ledger.get_beat(pid, 1)
+        self.assertIn("$420 billion", preserved["prose"])
+        self.assertNotIn("$980 billion", preserved["prose"])
 
 if __name__ == "__main__":
     unittest.main()

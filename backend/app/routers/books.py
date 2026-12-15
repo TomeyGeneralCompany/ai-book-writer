@@ -11,6 +11,12 @@ from pydantic import BaseModel, Field
 
 from ..book_ledger import LEDGER_CATEGORIES, book_ledger
 from ..genre_modules import DEFAULT_BOOK_CATEGORY, DEFAULT_GENRE_MODULE, resolve_genre_module
+from ..lotus_context import (
+    compute_book_sizing,
+    decode_uploaded_source,
+    normalize_research_mode,
+    render_beat_packet_prompt,
+)
 from ..qwen_controller import qwen_controller
 from ..style_gate import count_words, lint_beat_prose
 
@@ -24,11 +30,23 @@ class CreateBookRequest(BaseModel):
     voice_sample: str = Field(default="", max_length=3000)
     book_category: str = Field(default=DEFAULT_BOOK_CATEGORY, max_length=40)
     genre_module: str = Field(default=DEFAULT_GENRE_MODULE, max_length=80)
+    research_mode: Optional[str] = Field(default=None, max_length=40)
+    total_target_words: Optional[int] = Field(default=None, ge=2000, le=250000)
     source_text: str = Field(default="", max_length=2_000_000)
     target_beats: Optional[int] = Field(default=None, ge=8, le=300)
     min_words: Optional[int] = Field(default=None, ge=100, le=1000)
     target_words: Optional[int] = Field(default=None, ge=100, le=1200)
     prose_anchor_words: Optional[int] = Field(default=None, ge=500, le=3000)
+
+
+class AddSourceDocRequest(BaseModel):
+    filename: str = Field(..., min_length=1, max_length=160)
+    content_text: str = Field(..., min_length=1, max_length=2_000_000)
+
+
+class UploadSourceDocRequest(BaseModel):
+    filename: str = Field(..., min_length=1, max_length=160)
+    content_b64: str = Field(..., min_length=1, max_length=4_000_000)
 
 
 class UpdateSourceRequest(BaseModel):
@@ -100,6 +118,20 @@ async def create_book(req: CreateBookRequest) -> Dict[str, Any]:
         mod = resolve_genre_module(req.book_category, req.genre_module, strict=True)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+    research_mode = normalize_research_mode(req.research_mode, mod)
+    if req.total_target_words is not None:
+        clamped_total, calc_beats, calc_min, calc_target = compute_book_sizing(req.total_target_words, mod)
+        final_beats = req.target_beats or calc_beats
+        final_min = req.min_words or calc_min
+        final_target = req.target_words or calc_target
+        final_total = clamped_total
+    else:
+        final_beats = req.target_beats or mod.default_target_beats or cfg["target_beats"]
+        final_min = req.min_words or mod.default_min_words or cfg["min_words"]
+        final_target = req.target_words or mod.default_target_words or cfg["target_words"]
+        final_total = final_beats * final_target
+
     proj = book_ledger.create_project(
         title=req.title,
         brief=req.brief,
@@ -107,10 +139,12 @@ async def create_book(req: CreateBookRequest) -> Dict[str, Any]:
         voice_sample=req.voice_sample,
         book_category=mod.category,
         genre_module=mod.id,
+        research_mode=research_mode,
+        total_target_words=final_total,
         source_text=req.source_text,
-        target_beats=req.target_beats or mod.default_target_beats or cfg["target_beats"],
-        min_words=req.min_words or mod.default_min_words or cfg["min_words"],
-        target_words=req.target_words or mod.default_target_words or cfg["target_words"],
+        target_beats=final_beats,
+        min_words=final_min,
+        target_words=final_target,
         prose_anchor_words=req.prose_anchor_words or cfg["prose_anchor_words"],
     )
     return {"ok": True, "project": proj}
@@ -138,6 +172,9 @@ async def get_book(project_id: str) -> Dict[str, Any]:
             before_beat_index=beats[-1]["beat_index"] + 1,
             target_words=proj["prose_anchor_words"],
         )
+    source_coverage = book_ledger.get_source_coverage_status(project_id)
+    source_documents = book_ledger.list_source_documents(project_id, include_content=False)
+    evidence_archive = book_ledger.list_evidence_records(project_id, limit=120)
     return {
         "ok": True,
         "project": proj,
@@ -148,6 +185,9 @@ async def get_book(project_id: str) -> Dict[str, Any]:
         "next_pending_beat": next_beat,
         "prose_anchor_preview": anchor_preview,
         "prose_anchor_word_count": count_words(anchor_preview),
+        "source_coverage": source_coverage,
+        "source_documents": source_documents,
+        "evidence_archive": evidence_archive,
         "autopilot": qwen_controller.autopilot_status(project_id),
     }
 
@@ -358,3 +398,85 @@ async def export_book_html(project_id: str) -> HTMLResponse:
     if not doc:
         raise HTTPException(status_code=404, detail="Book project not found")
     return HTMLResponse(doc)
+
+
+@router.get("/{project_id}/sources")
+async def list_book_sources(project_id: str) -> Dict[str, Any]:
+    if not book_ledger.get_project(project_id):
+        raise HTTPException(status_code=404, detail="Book project not found")
+    return {
+        "ok": True,
+        "coverage": book_ledger.get_source_coverage_status(project_id),
+        "documents": book_ledger.list_source_documents(project_id, include_content=False),
+        "evidence": book_ledger.list_evidence_records(project_id, limit=200),
+    }
+
+
+@router.post("/{project_id}/sources")
+async def add_book_source(project_id: str, req: AddSourceDocRequest) -> Dict[str, Any]:
+    if not book_ledger.get_project(project_id):
+        raise HTTPException(status_code=404, detail="Book project not found")
+    try:
+        doc = book_ledger.add_source_document(
+            project_id,
+            filename=req.filename,
+            content_text=req.content_text,
+            revoke_gates=True,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {
+        "ok": True,
+        "document": doc,
+        "coverage": book_ledger.get_source_coverage_status(project_id),
+        "project": book_ledger.get_project(project_id),
+    }
+
+
+@router.post("/{project_id}/sources/upload")
+async def upload_book_source(project_id: str, req: UploadSourceDocRequest) -> Dict[str, Any]:
+    if not book_ledger.get_project(project_id):
+        raise HTTPException(status_code=404, detail="Book project not found")
+    try:
+        decoded_text = decode_uploaded_source(req.filename, req.content_b64)
+        doc = book_ledger.add_source_document(
+            project_id,
+            filename=req.filename,
+            content_text=decoded_text,
+            revoke_gates=True,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {
+        "ok": True,
+        "document": doc,
+        "coverage": book_ledger.get_source_coverage_status(project_id),
+        "project": book_ledger.get_project(project_id),
+    }
+
+
+@router.delete("/{project_id}/sources/{doc_id}")
+async def delete_book_source(project_id: str, doc_id: str) -> Dict[str, Any]:
+    if not book_ledger.get_project(project_id):
+        raise HTTPException(status_code=404, detail="Book project not found")
+    deleted = book_ledger.delete_source_document(project_id, doc_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Source document not found")
+    return {
+        "ok": True,
+        "deleted": True,
+        "coverage": book_ledger.get_source_coverage_status(project_id),
+        "project": book_ledger.get_project(project_id),
+    }
+
+
+@router.get("/{project_id}/beats/{beat_index}/packet")
+async def inspect_beat_packet(project_id: str, beat_index: int) -> Dict[str, Any]:
+    packet = qwen_controller.build_beat_packet(project_id, beat_index)
+    rendered = render_beat_packet_prompt(packet)
+    return {
+        "ok": True,
+        "packet": packet.to_dict(),
+        "prompt_chars": len(rendered),
+        "prompt_preview": rendered[:3200],
+    }
