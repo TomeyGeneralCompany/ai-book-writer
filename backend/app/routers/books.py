@@ -78,7 +78,7 @@ class StyleLintRequest(BaseModel):
     text: str
     is_final_beat: bool = False
     is_narrative: bool = True
-    min_words: Optional[int] = Field(default=None, ge=200, le=1200)
+    min_words: Optional[int] = Field(default=None, ge=100, le=1200)
 
 
 @router.get("")
@@ -175,12 +175,15 @@ async def manual_update_beat(project_id: str, beat_index: int, req: ManualBeatUp
 
 @router.post("/{project_id}/source")
 async def update_book_source(project_id: str, req: UpdateSourceRequest) -> Dict[str, Any]:
-    proj = book_ledger.update_project_source(
-        project_id,
-        source_text=req.source_text,
-        brief=req.brief,
-        style_guide=req.style_guide,
-    )
+    try:
+        proj = book_ledger.update_project_source(
+            project_id,
+            source_text=req.source_text,
+            brief=req.brief,
+            style_guide=req.style_guide,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
     return {"ok": True, "project": proj}
 
 
@@ -216,7 +219,10 @@ async def run_beat_plan_stage(project_id: str, req: StageRunRequest | None = Non
 
 @router.post("/{project_id}/stage/{stage_name}/approve")
 async def approve_stage_gate(project_id: str, stage_name: str) -> Dict[str, Any]:
-    proj = book_ledger.approve_gate(project_id, stage_name)
+    try:
+        proj = book_ledger.approve_gate(project_id, stage_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
     return {"ok": True, "project": proj}
 
 

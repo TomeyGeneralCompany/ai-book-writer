@@ -746,5 +746,45 @@ class TestWaltControllerLifecycle(unittest.TestCase):
         self.assertTrue(self.ledger.delete_project(pid))
         self.assertIsNone(self.ledger.get_project(pid))
 
+    def test_studio_ui_contract_matches_backend_api(self):
+        """Ensure STUDIO_HTML keys, ledger categories, stage names, and brand assets stay aligned with backend routes."""
+        import ast
+        import re
+        from app.book_ledger import LEDGER_CATEGORIES
+
+        ui_file = BACKEND_DIR / "app" / "routers" / "studio_ui.py"
+        tree = ast.parse(ui_file.read_text(encoding="utf-8"))
+        html = next(
+            ast.literal_eval(n.value)
+            for n in tree.body
+            if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "STUDIO_HTML" for t in n.targets)
+        )
+        # No broken legacy/mismatched response keys
+        self.assertIn("res.projects", html)
+        self.assertNotIn("res.books", html)
+        self.assertIn("modelsRes.allowed_models", html)
+        self.assertNotIn("allowed_qwen_models", html)
+        self.assertIn("reset_to_pending", html)
+
+        # Stage keys match BookStage enum values
+        valid_stages = {s.value for s in BookStage}
+        for key in ("read", "concept", "outline", "beat_plan", "beat_draft", "continuity"):
+            self.assertIn(key, valid_stages)
+            self.assertIn(f'key: "{key}"', html)
+        self.assertNotIn("read_source", html)
+        self.assertNotIn("continuity_audit", html)
+
+        # Ledger category dropdown options match LEDGER_CATEGORIES exactly
+        sel_match = re.search(r'<select id="ledCat">(.*?)</select>', html, re.S)
+        self.assertIsNotNone(sel_match)
+        opts = re.findall(r'value="([^"]+)"', sel_match.group(1))
+        self.assertEqual(set(opts), set(LEDGER_CATEGORIES))
+
+        # Brand assets exist and are valid PNGs
+        for asset in ("logo.png", "seal.png"):
+            p = BACKEND_DIR / "app" / "brand" / asset
+            self.assertTrue(p.exists(), f"Missing brand asset: {asset}")
+            self.assertTrue(p.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+
 if __name__ == "__main__":
     unittest.main()

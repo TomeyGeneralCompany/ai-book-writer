@@ -760,10 +760,10 @@ STUDIO_HTML = r"""<!DOCTYPE html>
                 <select id="ledCat">
                   <option value="definition">definition</option>
                   <option value="timeline">timeline</option>
+                  <option value="argument_dependency">argument_dependency</option>
                   <option value="terminology">terminology</option>
-                  <option value="dependency">dependency</option>
                   <option value="character">character</option>
-                  <option value="fact">fact</option>
+                  <option value="source_fact">source_fact</option>
                 </select>
               </label>
               <label class="field">
@@ -918,10 +918,13 @@ STUDIO_HTML = r"""<!DOCTYPE html>
 <script>
 const state = {
   status: null,
+  ollamaReachable: null,
+  installedModelsCount: 0,
   books: [],
   activeBook: null,
   activeBeatIndex: null,
   deleteArmedId: null,
+  pollTick: 0,
   logs: [],
 };
 
@@ -962,8 +965,16 @@ async function api(url, opts = {}) {
   let data = null;
   try { data = await res.json(); } catch (_) {}
   if (!res.ok) {
-    const detail = (data && (data.detail || data.error)) || `HTTP ${res.status}`;
-    throw new Error(detail);
+    let detail = (data && (data.detail || data.error)) || `HTTP ${res.status}`;
+    if (Array.isArray(detail)) {
+      detail = detail.map(d => {
+        const loc = Array.isArray(d.loc) ? d.loc.slice(1).join(".") : "";
+        return (loc ? loc + ": " : "") + (d.msg || JSON.stringify(d));
+      }).join("; ");
+    } else if (typeof detail === "object" && detail !== null) {
+      detail = JSON.stringify(detail);
+    }
+    throw new Error(String(detail));
   }
   return data;
 }
@@ -1001,12 +1012,25 @@ async function loadStatus() {
       clrBadge.textContent = "CLEARANCE: NOT RUN";
     }
 
+    const ollamaText = state.ollamaReachable === true
+      ? `ONLINE (${state.installedModelsCount} Qwen)`
+      : (state.ollamaReachable === false ? "OFFLINE" : "checking...");
     const summary = document.getElementById("sysSummary");
     summary.innerHTML =
+      `<div><strong>Ollama:</strong> ${escapeHtml(ollamaText)}</div>` +
       `<div><strong>Model:</strong> ${escapeHtml(st.default_model)}</div>` +
       `<div><strong>State:</strong> ${paused ? "PAUSED" : (busy ? "GENERATING" : "READY")}</div>` +
       `<div><strong>Context:</strong> ${st.limits?.num_ctx || 8192} &middot; <strong>Timeout:</strong> ${st.limits?.request_timeout_s || 900}s</div>` +
       `<div><strong>Autopilots:</strong> ${(st.running_autopilots || []).length} active</div>`;
+
+    state.pollTick += 1;
+    if (
+      state.activeBook &&
+      (st.running_autopilots || []).includes(state.activeBook.id) &&
+      state.pollTick % 2 === 0
+    ) {
+      loadSelectedBook();
+    }
 
     const banner = document.getElementById("liveBanner");
     if (st.live_progress) {
@@ -1027,12 +1051,14 @@ async function loadConfigForm() {
   try {
     const [{ config }, modelsRes] = await Promise.all([
       api("/api/v1/controller/config"),
-      api("/api/v1/controller/models").catch(() => ({ installed_qwen_models: [], allowed_qwen_models: [] })),
+      api("/api/v1/controller/models").catch(() => ({ ollama_reachable: false, installed_qwen_models: [], allowed_models: [] })),
     ]);
 
+    state.ollamaReachable = !!modelsRes.ollama_reachable;
     const sel = document.getElementById("cfgModel");
     const installed = modelsRes.installed_qwen_models || [];
-    const allowed = modelsRes.allowed_qwen_models || [];
+    state.installedModelsCount = installed.length;
+    const allowed = modelsRes.allowed_models || [];
     const allModels = Array.from(new Set([config.default_model, ...installed, ...allowed].filter(Boolean)));
     sel.innerHTML = allModels.map(m => {
       const tag = installed.includes(m) ? " (installed)" : "";
@@ -1215,7 +1241,7 @@ function renderRewriteDiffs(containerId, rewrites) {
 async function loadBooks() {
   try {
     const res = await api("/api/v1/books");
-    state.books = res.books || [];
+    state.books = res.projects || [];
     const sel = document.getElementById("bookSelect");
     const prevId = state.activeBook ? state.activeBook.id : sel.value;
     if (!state.books.length) {
@@ -1304,22 +1330,24 @@ function renderBookWorkspace(data) {
 
   const passed = new Set(p.passed_gates || []);
   const approved = new Set(p.approved_gates || []);
+  const approvable = new Set(["concept", "outline", "beat_plan"]);
   const stages = [
-    { key: "read_source", label: "0. READ" },
+    { key: "read", label: "0. READ" },
     { key: "concept", label: "1. CONCEPT" },
     { key: "outline", label: "2. OUTLINE" },
     { key: "beat_plan", label: "3. BEAT PLAN" },
     { key: "beat_draft", label: "4. BEAT DRAFT" },
-    { key: "continuity_audit", label: "5. CONTINUITY" },
+    { key: "continuity", label: "5. CONTINUITY" },
   ];
   document.getElementById("stageStepper").innerHTML = stages.map(s => {
     const ok = passed.has(s.key);
     const app = approved.has(s.key);
+    const needsApprove = ok && !app && approvable.has(s.key);
     return (
       `<div class="stage-box ${ok ? "passed" : ""}">` +
       `<div class="stage-name">${s.label}</div>` +
       `<div class="stage-meta">${ok ? (app ? "PASSED & APPROVED" : "PASSED") : "LOCKED / PENDING"}</div>` +
-      (ok && !app ? `<button class="btn small secondary" onclick="approveStage('${s.key}')">Approve Gate</button>` : "") +
+      (needsApprove ? `<button class="btn small secondary" onclick="approveStage('${s.key}')">Approve Gate</button>` : "") +
       `</div>`
     );
   }).join("");
@@ -1333,7 +1361,7 @@ function renderBookWorkspace(data) {
       const sel = state.activeBeatIndex === b.beat_index ? "selected" : "";
       const st = b.status === "committed" ? "ok" : (b.status === "failed" ? "bad" : "");
       return (
-        `<div class="beat-row ${sel}" onclick="selectBeat(${b.beat_index})">` +
+        `<div class="beat-row ${sel}" data-beat="${b.beat_index}" onclick="selectBeat(${b.beat_index})">` +
         `<div><strong>#${b.beat_index}</strong> (Ch ${b.chapter_number}) ${escapeHtml(b.title)}</div>` +
         `<div class="row"><span class="badge ${st}">${escapeHtml(b.status)}</span><span style="font-size:12px;">${b.word_count || 0}w</span></div>` +
         `</div>`
@@ -1352,8 +1380,9 @@ function selectBeat(idx) {
   state.activeBeatIndex = idx;
   const b = state._beatsMap && state._beatsMap[idx];
   if (b) showBeatDetail(b);
-  document.querySelectorAll(".beat-row").forEach(el => el.classList.remove("selected"));
-  loadSelectedBook();
+  document.querySelectorAll(".beat-row").forEach(el => {
+    el.classList.toggle("selected", Number(el.getAttribute("data-beat")) === Number(idx));
+  });
 }
 
 function showBeatDetail(b) {
