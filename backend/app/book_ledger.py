@@ -748,6 +748,7 @@ class BookLedgerStore:
         d["notes"] = json.loads(d.get("notes_json") or "[]")
         d["autopilot_enabled"] = bool(d.get("autopilot_enabled", 0))
         d["source_bytes"] = len((d.get("source_text") or "").encode("utf-8"))
+        d["source_chars"] = len(d.get("source_text") or "")
         mod = resolve_genre_module(
             d.get("book_category") or DEFAULT_BOOK_CATEGORY,
             d.get("genre_module") or DEFAULT_GENRE_MODULE,
@@ -1310,14 +1311,25 @@ class BookLedgerStore:
 
     def _hydrate_source_doc(self, row: sqlite3.Row, *, include_content: bool = False) -> Dict[str, Any]:
         d = dict(row)
+        content = d.get("content_text") or ""
         ranges = json.loads(d.get("read_ranges_json") or "[]")
-        char_count = int(d.get("char_count") or 0)
-        covered = covered_char_count(char_count, ranges)
-        d["read_ranges"] = merge_ranges(ranges)
-        d["first_unread_offset"] = first_unread_offset(char_count, ranges)
+        char_count = int(d.get("char_count") or len(content))
+        byte_count = int(d.get("byte_count") or len(content.encode("utf-8")))
+        merged = merge_ranges(ranges)
+        covered = covered_char_count(char_count, merged)
+        covered_bytes = (
+            min(byte_count, sum(len(content[max(0, a):min(char_count, b)].encode("utf-8")) for a, b in merged))
+            if content
+            else min(byte_count, covered)
+        )
+        d["char_count"] = char_count
+        d["byte_count"] = byte_count
+        d["read_ranges"] = merged
+        d["first_unread_offset"] = first_unread_offset(char_count, merged)
         d["covered_chars"] = covered
+        d["covered_bytes"] = covered_bytes
         d["percent_read"] = round((covered / char_count) * 100.0, 1) if char_count > 0 else 100.0
-        d["completed"] = bool(is_document_complete(char_count, ranges))
+        d["completed"] = bool(is_document_complete(char_count, merged))
         if not include_content:
             d.pop("content_text", None)
         return d
@@ -1399,6 +1411,8 @@ class BookLedgerStore:
         completed_docs = sum(1 for d in docs if d["completed"])
         total_chars = sum(int(d["char_count"]) for d in docs)
         covered_chars = sum(int(d["covered_chars"]) for d in docs)
+        total_bytes = sum(int(d["byte_count"]) for d in docs)
+        covered_bytes = sum(int(d["covered_bytes"]) for d in docs)
         corpus_sha = sha256_text("|".join(f"{d['filename']}:{d['sha256']}" for d in docs)) if docs else ""
         pct = round((covered_chars / total_chars) * 100.0, 1) if total_chars > 0 else 100.0
         return {
@@ -1407,6 +1421,8 @@ class BookLedgerStore:
             "all_complete": (total_docs == 0) or (completed_docs == total_docs),
             "total_chars": total_chars,
             "covered_chars": covered_chars,
+            "total_bytes": total_bytes,
+            "covered_bytes": covered_bytes,
             "percent_complete": pct,
             "corpus_sha256": corpus_sha,
             "documents": docs,

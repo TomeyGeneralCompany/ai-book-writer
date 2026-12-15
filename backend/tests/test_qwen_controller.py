@@ -1135,5 +1135,303 @@ class TestWaltControllerLifecycle(unittest.TestCase):
         self.assertIn("$420 billion", preserved["prose"])
         self.assertNotIn("$980 billion", preserved["prose"])
 
+    def test_read_stage_truncation_resilience_normalized_quotes_and_utf8_cursor(self):
+        """READ stage must: (1) give >=2048 max_tokens, (2) salvage truncated JSON or fail without marking unread chunks read,
+        (3) accept smart-quote/whitespace-normalized quotes while storing exact original slices, and (4) never mix UTF-8 bytes with chars."""
+        from app.qwen_controller import STAGE_SPECS
+
+        self.assertGreaterEqual(STAGE_SPECS[BookStage.READ].max_tokens, 2048)
+
+        # Multi-byte UTF-8 source text with curly quotes, em-dash-like punctuation, euro sign, and line break
+        multibyte_source = (
+            "In 1924, Captain \u201cHal\u201d Mercer logged \u20ac4,800 in timber receipts\n"
+            "across   two winter voyages out of Marquette Harbor. "
+            "Harbor inspectors confirmed \u201csolid oak frames held tight through gale season.\u201d"
+        )
+        proj = self.ledger.create_project(
+            title="UTF-8 Read Resilience Test",
+            brief="Testing multi-byte cursors, smart-quote matching, and truncated READ JSON.",
+            source_text=multibyte_source,
+        )
+        pid = proj["id"]
+        expected_bytes = len(multibyte_source.encode("utf-8"))
+        expected_chars = len(multibyte_source)
+        self.assertGreater(expected_bytes, expected_chars)
+
+        # Case 1: Completely unparseable JSON on both attempt & retry -> MUST raise READ_JSON_PARSE_FAILED and leave chunk UNREAD
+        bad_client = FakeOllamaClient(["not json at all {{{", "still broken output"])
+        with self.assertRaises(ControllerPolicyError) as ctx:
+            asyncio.run(self.controller.read_source_chunks(pid, client=bad_client))
+        self.assertEqual(ctx.exception.code, "READ_JSON_PARSE_FAILED")
+        cov_after_fail = self.ledger.get_source_coverage_status(pid)
+        self.assertFalse(cov_after_fail["all_complete"])
+        self.assertEqual(cov_after_fail["covered_chars"], 0)
+        self.assertEqual(cov_after_fail["covered_bytes"], 0)
+
+        # Case 2: Truncated mid-JSON with 1 complete fact using straight quotes & normalized whitespace -> salvages cleanly!
+        first_fact_json = json.dumps(
+            {
+                "category": "source_fact",
+                "key": "Mercer Receipts",
+                "statement": "Captain Hal Mercer logged 4800 euros across two winter voyages.",
+                "quote": 'Captain "Hal" Mercer logged \u20ac4,800 in timber receipts across two winter voyages',
+            },
+            ensure_ascii=False,
+        )
+        truncated_json = f'{{"facts": [{first_fact_json}, {{"category": "source_fact", "key": "TruncatedSecond'
+        res = asyncio.run(self.controller.read_source_chunks(pid, client=FakeOllamaClient([truncated_json])))
+        self.assertTrue(res["completed"])
+        self.assertEqual(res["facts_added"], 1)
+        # Cursor & total_bytes are strictly UTF-8 bytes; covered_chars & total_chars are strictly characters
+        self.assertEqual(res["total_bytes"], expected_bytes)
+        self.assertEqual(res["read_cursor"], expected_bytes)
+        self.assertEqual(res["total_chars"], expected_chars)
+        self.assertEqual(res["covered_chars"], expected_chars)
+        # Stored evidence quote must be the EXACT original substring from multibyte_source (with curly quotes & newline)
+        ev = self.ledger.list_evidence_records(pid)
+        self.assertEqual(len(ev), 1)
+        self.assertIn("\u201cHal\u201d", ev[0]["verbatim_quote"])
+        self.assertIn(ev[0]["verbatim_quote"], multibyte_source)
+
+    def test_num_ctx_8192_packet_budget_and_ollama_overflow_protection(self):
+        """Heavy beat packets must fit strictly inside num_ctx=8192 (never silently truncating the top),
+        and _call_ollama_chat must auto-bump num_ctx if an oversized request ever exceeds policy.num_ctx."""
+        from app.lotus_context import render_beat_packet_prompt
+
+        proj = self.ledger.create_project(
+            title="Context Budget Stress Test",
+            brief="Long historical economic treatise testing bounded context packets.",
+            book_category="nonfiction",
+            genre_module="business_finance",
+            total_target_words=150_000,
+            research_mode="assisted_research",
+            voice_sample=("Clear, concrete historical narration with crisp sentences. " * 40).strip(),
+        )
+        pid = proj["id"]
+        self.ledger.mark_gate_passed(pid, BookStage.CONCEPT.value, concept={"themes": ["credit"]}, auto_approve=True)
+        self.ledger.mark_gate_passed(pid, BookStage.OUTLINE.value, outline_text="Chapter 1: Credit Cycles", auto_approve=True)
+
+        # Populate heavy ledger, heavy evidence archive, and heavy preceding beats (>1,800 words)
+        for i in range(40):
+            self.ledger.upsert_ledger_entry(
+                pid,
+                category="definition",
+                entry_key=f"Monetary Rule {i}",
+                entry_value=("Detailed canonical monetary mechanism affecting liquidity reserves and capital goods pricing. " * 3),
+                locked=True,
+            )
+        doc = self.ledger.add_source_document(
+            pid,
+            filename="archive.txt",
+            content_text="Archive baseline content for evidence records.",
+            revoke_gates=False,
+        )
+        for i in range(20):
+            self.ledger.add_evidence_record(
+                pid,
+                doc_id=doc["doc_id"],
+                doc_filename=doc["filename"],
+                doc_sha256=doc["sha256"],
+                start_offset=0,
+                end_offset=20,
+                category="source_fact",
+                claim_summary=f"Record {i}: " + ("Long verified archival note on regional banking credit flows. " * 5),
+                verbatim_quote="Archive baseline content for evidence records " + ("detail " * 25),
+                pinned=True,
+            )
+        self.ledger.save_beat_plan(
+            pid,
+            [
+                {"beat_index": 1, "chapter_number": 1, "title": "Beat 1", "objective": "Opening banking ledger.", "is_final": False, "is_narrative": True},
+                {"beat_index": 2, "chapter_number": 1, "title": "Beat 2", "objective": "Expansion phase.", "is_final": False, "is_narrative": True},
+                {"beat_index": 3, "chapter_number": 1, "title": "Beat 3", "objective": "Liquidation crunch.", "is_final": True, "is_narrative": True},
+            ],
+        )
+        self.ledger.commit_beat(pid, 1, prose=_make_clean_prose(900, seed_phrase="earliest_beat_one_marker"), attempts=1, lint_report={"passed": True})
+        self.ledger.commit_beat(pid, 2, prose=_make_clean_prose(900, seed_phrase="most_recent_beat_two_tail_marker"), attempts=1, lint_report={"passed": True})
+
+        pkt = self.controller.build_beat_packet(pid, 3)
+        self.assertEqual(pkt.num_ctx_budget, 8192)
+        self.assertLessEqual(pkt.estimated_prompt_tokens + 2400, 8192)
+        # Most recent prose anchor tail must be preserved verbatim even after left-trimming
+        self.assertIn("most_recent_beat_two_tail_marker", pkt.prose_anchor)
+        rendered = render_beat_packet_prompt(pkt)
+        self.assertLess(len(rendered), 18_500)
+
+        # Direct _call_ollama_chat overflow protection: huge prompt + max_tokens bumps num_ctx above 8192
+        fake = FakeOllamaClient(["ok"])
+        asyncio.run(
+            self.controller._call_ollama_chat(
+                endpoint="http://127.0.0.1:11434",
+                model="qwen3:4b",
+                system_msg="System contract.",
+                user_msg="word " * 5000,  # 25,000 chars -> ~8,334 input tokens + 2,400 output tokens > 8192
+                max_tokens=2400,
+                temperature=0.3,
+                require_json=False,
+                client=fake,
+            )
+        )
+        sent_ctx = fake.chat_calls[0]["json"]["options"]["num_ctx"]
+        self.assertGreater(sent_ctx, 8192)
+
+    def test_verify_beat_grounding_boundary_precision_and_assisted_empty_dossier(self):
+        """verify_beat_grounding must not false-reject quotes in assisted_research with no dossier,
+        must use token boundaries for percentages/currency (1% != 21%, $5 != $500/$5 million),
+        and must require citation context near the cited year."""
+        from app.lotus_context import verify_beat_grounding
+
+        # 1. assisted_research with no dossier attached (has_corpus=False): 6+ word quote must NOT false-reject
+        rep_assisted = verify_beat_grounding(
+            'Adam Smith famously remarked that "consumption is the sole end and purpose of all production" in trade.',
+            book_category="nonfiction",
+            research_mode="assisted_research",
+            corpus_texts=[],
+            evidence_quotes=[],
+        )
+        self.assertTrue(rep_assisted.passed)
+        self.assertEqual(rep_assisted.violations, [])
+
+        # 2. source_locked numeric boundary precision: 1% must NOT match 21%, and $5 must NOT match $500 or $5 million
+        corpus = [
+            "Regional factory payrolls grew 21% while equipment invoices totaled $500 per unit and $5 million in aggregate. "
+            "In 2019 the south annex warehouse opened along River Road."
+        ]
+        rep_bad_pct = verify_beat_grounding(
+            "Output shifted by 1% across the district during the quarter.",
+            book_category="nonfiction",
+            research_mode="source_locked",
+            corpus_texts=corpus,
+            evidence_quotes=[],
+        )
+        self.assertFalse(rep_bad_pct.passed)
+        self.assertIn("UNGROUNDED_STATISTIC", [v.code for v in rep_bad_pct.violations])
+
+        rep_bad_dollar = verify_beat_grounding(
+            "Workers paid $5 at the gate before shifts started.",
+            book_category="nonfiction",
+            research_mode="source_locked",
+            corpus_texts=corpus,
+            evidence_quotes=[],
+        )
+        self.assertFalse(rep_bad_dollar.passed)
+        self.assertIn("UNGROUNDED_STATISTIC", [v.code for v in rep_bad_dollar.violations])
+
+        rep_good_nums = verify_beat_grounding(
+            "Regional factory payrolls grew 21% with unit invoices at $500 and total spending at $5 million.",
+            book_category="nonfiction",
+            research_mode="source_locked",
+            corpus_texts=corpus,
+            evidence_quotes=[],
+        )
+        self.assertTrue(rep_good_nums.passed)
+
+        # 3. study_refs must NOT pass just because 2019 appears in an unrelated sentence
+        rep_fake_study = verify_beat_grounding(
+            "According to a 2019 Harvard study, freight volumes collapsed nationwide.",
+            book_category="nonfiction",
+            research_mode="source_locked",
+            corpus_texts=corpus,
+            evidence_quotes=[],
+        )
+        self.assertFalse(rep_fake_study.passed)
+        self.assertIn("UNGROUNDED_CITATION", [v.code for v in rep_fake_study.violations])
+
+        # When corpus actually substantiates the 2019 Harvard study near 2019, it passes
+        corpus_with_study = corpus + ["A 2019 Harvard study documented steady Great Lakes rail freight throughput."]
+        rep_real_study = verify_beat_grounding(
+            "According to a 2019 Harvard study, freight throughput remained steady.",
+            book_category="nonfiction",
+            research_mode="source_locked",
+            corpus_texts=corpus_with_study,
+            evidence_quotes=[],
+        )
+        self.assertTrue(rep_real_study.passed)
+
+    def test_genre_prompt_consistency_howto_edit_parity_and_lock_timeout(self):
+        """Verify practical_howto allows step lists in both render_beat_packet_prompt and edit_beat_with_gates,
+        childrens_story/middle_grade do not conflict with BEAT_DRAFT system_contract, and _async_ollama_slot uses full request_timeout_s."""
+        from app.lotus_context import render_beat_packet_prompt
+        from app.qwen_controller import STAGE_SPECS
+
+        # 1. BEAT_DRAFT system_contract must not hardcode "700-1000 words" conflicting with childrens_story (180-280w) / middle_grade (450-600w)
+        self.assertNotIn("700-1000", STAGE_SPECS[BookStage.BEAT_DRAFT].system_contract)
+        self.assertNotIn("700-1000", STAGE_SPECS[BookStage.BEAT_PLAN].system_contract)
+
+        # 2. practical_howto: render_beat_packet_prompt must NOT force "CONTINUOUS PARAGRAPHS", and edit_beat_with_gates must match draft is_narrative=False
+        proj = self.ledger.create_project(
+            title="Shop Floor Valve Calibration Manual",
+            brief="Step-by-step industrial manual for calibrating steam relief valves.",
+            book_category="nonfiction",
+            genre_module="practical_howto",
+            total_target_words=10_000,
+            research_mode="assisted_research",
+        )
+        pid = proj["id"]
+        self.ledger.mark_gate_passed(pid, BookStage.CONCEPT.value, concept={"themes": ["calibration"]}, auto_approve=True)
+        self.ledger.mark_gate_passed(pid, BookStage.OUTLINE.value, outline_text="Chapter 1: Bench Setup", auto_approve=True)
+        # Deliberately set beat["is_narrative"] = True in DB to verify mod.is_narrative_default=False overrides in BOTH draft & edit!
+        self.ledger.save_beat_plan(
+            pid,
+            [{"beat_index": 1, "chapter_number": 1, "title": "Bench Procedure", "objective": "Walk through valve bench calibration.", "is_final": True, "is_narrative": True}],
+        )
+        pkt = self.controller.build_beat_packet(pid, 1)
+        self.assertFalse(pkt.is_narrative)
+        rendered = render_beat_packet_prompt(pkt)
+        self.assertNotIn("IN CONTINUOUS PARAGRAPHS", rendered)
+        self.assertIn("step lists", rendered.lower())
+
+        # Commit a procedural beat containing numbered steps, then edit it with numbered steps -> MUST PASS!
+        procedural_prose = (
+            "Mount the relief valve body firmly inside the hydrostatic test bench vise before pressurizing the manifold.\n\n"
+            "1. Connect the calibrated dial gauge to the inlet port and verify the needle rests squarely at zero psi.\n"
+            "2. Open the supply needle valve slowly until line pressure climbs to eighty percent of rated lift pressure.\n"
+            "3. Inspect the bronze seat ring for weeping droplets and record the exact cracking pressure in the shop log.\n\n"
+            + _make_clean_prose(max(pkt.min_words, 620), seed_phrase="calibration_bench_sequence")
+        )
+        self.ledger.commit_beat(pid, 1, prose=procedural_prose, attempts=1, lint_report={"passed": True})
+        self.ledger.mark_gate_passed(pid, BookStage.BEAT_DRAFT.value, auto_approve=True)
+        edit_res = asyncio.run(
+            self.controller.edit_beat_with_gates(
+                pid,
+                1,
+                instructions="Keep numbered procedure steps clear and tighten wording.",
+                client=FakeOllamaClient([procedural_prose]),
+            )
+        )
+        self.assertTrue(edit_res["committed"], f"practical_howto edit should allow step lists: {edit_res}")
+
+        # 3. _async_ollama_slot must use full policy.request_timeout_s (e.g. 900.0s), NOT cap at 120.0s
+        observed_timeouts = []
+        orig_slot = self.controller._async_ollama_slot
+
+        from contextlib import asynccontextmanager
+
+        @asynccontextmanager
+        async def _spy_slot(*, timeout_s: float = 900.0):
+            observed_timeouts.append(timeout_s)
+            async with orig_slot(timeout_s=timeout_s):
+                yield
+
+        self.controller._async_ollama_slot = _spy_slot  # type: ignore[method-assign]
+        try:
+            asyncio.run(
+                self.controller._call_ollama_chat(
+                    endpoint="http://127.0.0.1:11434",
+                    model="qwen3:4b",
+                    system_msg="System",
+                    user_msg="Hello",
+                    max_tokens=128,
+                    temperature=0.2,
+                    require_json=False,
+                    client=FakeOllamaClient(["Hi"]),
+                )
+            )
+        finally:
+            self.controller._async_ollama_slot = orig_slot  # type: ignore[method-assign]
+        self.assertEqual(observed_timeouts, [self.controller.policy.request_timeout_s])
+        self.assertGreater(observed_timeouts[0], 120.0)
+
+
 if __name__ == "__main__":
     unittest.main()

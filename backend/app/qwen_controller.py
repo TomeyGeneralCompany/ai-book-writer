@@ -59,6 +59,7 @@ from .lotus_context import (
     BeatContextPacket,
     build_beat_context_packet,
     default_research_mode_for_module,
+    locate_verbatim_quote,
     normalize_research_mode,
     render_beat_packet_prompt,
     sha256_text,
@@ -159,7 +160,7 @@ class StageSpec:
 STAGE_SPECS: Dict[BookStage, StageSpec] = {
     BookStage.READ: StageSpec(
         stage=BookStage.READ,
-        max_tokens=512,
+        max_tokens=2048,
         temperature=0.15,
         max_prompt_chars=12_000,
         require_json=True,
@@ -206,7 +207,7 @@ STAGE_SPECS: Dict[BookStage, StageSpec] = {
         system_contract=(
             "You are operating inside a deterministic Book Controller at stage BEAT_PLAN. "
             "Your ONLY permitted action is decomposing the requested chapter segment into granular "
-            "700-1000 word narrative beats returned strictly as JSON: "
+            "beats sized to the project's active Genre Module beat word target returned strictly as JSON: "
             '{"beats": [{"title": "...", "objective": "...", "is_narrative": true}]}.'
         ),
     ),
@@ -218,13 +219,13 @@ STAGE_SPECS: Dict[BookStage, StageSpec] = {
         require_json=False,
         system_contract=(
             "You are operating inside a deterministic Book Controller at stage WRITE (BEAT_DRAFT). "
-            "Write ONLY the single requested beat as continuous prose. "
+            "Write ONLY the single requested beat matching the active Genre Module format. "
             "STRICT RULES: "
-            "1) Meet or exceed the required minimum word floor (700-1000 words). "
+            "1) Meet or exceed the required minimum word floor specified in the beat's WORD FLOOR directive. "
             "2) NEVER use em dashes (— or --). Use commas, periods, colons, or parentheses. "
             "3) NEVER use discipline signposting ('from an economic perspective', 'through the lens of', 'as discussed above'). "
             "4) NEVER open any paragraph with LLM filler ('In today's', 'It is worth noting', 'Delving into', 'Notably,', 'Ultimately,', 'Furthermore,'). "
-            "5) NEVER use bullet points or numbered lists in narrative prose. "
+            "5) In narrative prose, NEVER use bullet points or numbered lists (only permitted when the active Genre Module explicitly enables step-by-step non-narrative formatting). "
             "6) On NON-FINAL beats, NEVER wrap up, summarize, or conclude; keep active momentum flowing straight into the next beat. "
             "7) NEVER output meta-preamble ('Okay, the user wants...', 'Here is the beat...') or <think> tags. "
             "8) Never contradict the Locked Rolling State Ledger and continue seamlessly from the Verbatim Prose Anchor."
@@ -253,8 +254,8 @@ STAGE_SPECS: Dict[BookStage, StageSpec] = {
         system_contract=(
             "You are operating inside a deterministic Book Controller at stage EDIT. "
             "Revise ONLY the supplied beat prose under the requested edit instructions while strictly preserving "
-            "all locked ledger facts, minimum word floor, zero em dashes, zero filler openers, zero bullets, "
-            "and no premature wrap-up. Output the revised prose directly with zero preamble."
+            "all locked ledger facts, minimum word floor, zero em dashes, zero filler openers, active Genre Module "
+            "formatting rules, and no premature wrap-up. Output the revised text directly with zero preamble."
         ),
     ),
     BookStage.CONTINUITY: StageSpec(
@@ -544,6 +545,64 @@ def _extract_json_block(raw: str) -> Any:
     raise ValueError("No valid JSON object found in Qwen response")
 
 
+def _extract_read_facts_resilient(raw: str) -> Tuple[List[Dict[str, Any]], bool, bool]:
+    """Parse READ stage facts JSON, salvaging complete fact objects if output truncated mid-JSON.
+
+    Returns (facts_list, parse_ok, salvaged_partial).
+    If parse_ok is False, the caller MUST NOT silently mark the chunk as read.
+    """
+    try:
+        parsed = _extract_json_block(raw)
+        if isinstance(parsed, dict) and isinstance(parsed.get("facts"), list):
+            return [x for x in parsed["facts"] if isinstance(x, dict)], True, False
+        if isinstance(parsed, list):
+            return [x for x in parsed if isinstance(x, dict)], True, False
+    except (ValueError, json.JSONDecodeError):
+        pass
+
+    # Fallback: scan for complete JSON objects inside a truncated `"facts": [ {...}, {...` payload
+    text = strip_reasoning_tags(raw)
+    arr_match = re.search(r'"facts"\s*:\s*\[', text)
+    if not arr_match:
+        return [], False, False
+    scan = text[arr_match.end():]
+    salvaged: List[Dict[str, Any]] = []
+    depth = 0
+    in_str = False
+    escape = False
+    obj_start = -1
+    for i, ch in enumerate(scan):
+        if in_str:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            if depth == 0:
+                obj_start = i
+            depth += 1
+        elif ch == "}":
+            if depth > 0:
+                depth -= 1
+                if depth == 0 and obj_start != -1:
+                    candidate = scan[obj_start : i + 1]
+                    try:
+                        obj = json.loads(candidate)
+                        if isinstance(obj, dict) and (obj.get("statement") or obj.get("quote")):
+                            salvaged.append(obj)
+                    except (ValueError, json.JSONDecodeError):
+                        pass
+                    obj_start = -1
+    if salvaged:
+        return salvaged, True, True
+    return [], False, False
+
+
 def _slice_utf8_chunk(text: str, start_byte: int, max_bytes: int) -> Tuple[str, int]:
     """Slice a UTF-8 string cleanly at paragraph/sentence boundary up to max_bytes."""
     encoded = text.encode("utf-8")
@@ -660,7 +719,7 @@ class QwenBookController:
         return Path("/tmp/qwen-book-studio-ollama.lock")
 
     @asynccontextmanager
-    async def _async_ollama_slot(self, *, timeout_s: float = 60.0):
+    async def _async_ollama_slot(self, *, timeout_s: float = 900.0):
         """Acquire process-wide OS lock shared with WALT/ZAYA/MAVIS/LOTUS without blocking the event loop."""
         lock_path = self._resolve_lock_path()
         lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1018,6 +1077,10 @@ class QwenBookController:
         # Reuse warm-loaded context length when available (WALT anti-reload pattern, non-blocking)
         warm_ctx = await _async_loaded_model_context(endpoint, model) if client is None else None
         eff_num_ctx = max(self.policy.num_ctx, warm_ctx) if warm_ctx else self.policy.num_ctx
+        # Never allow Ollama to silently truncate the top of the prompt if input + output exceeds eff_num_ctx
+        needed_ctx = math.ceil((len(system_msg) + len(user_msg)) / 3.0) + int(max_tokens) + 256
+        if needed_ctx > eff_num_ctx:
+            eff_num_ctx = min(65536, max(eff_num_ctx, ((needed_ctx + 4095) // 4096) * 4096))
 
         use_stream = client is None
         payload: Dict[str, Any] = {
@@ -1051,7 +1114,7 @@ class QwenBookController:
             "streaming": use_stream,
         }
         try:
-            async with self._async_ollama_slot(timeout_s=min(120.0, self.policy.request_timeout_s)):
+            async with self._async_ollama_slot(timeout_s=self.policy.request_timeout_s):
                 if use_stream:
                     parts: List[str] = []
                     chars_seen = 0
@@ -1284,77 +1347,107 @@ class QwenBookController:
                     approved_gates=proj["approved_gates"],
                     client=client,
                 )
-                accepted_facts: List[Dict[str, Any]] = []
-                raw_facts: Any = []
-                try:
-                    parsed = _extract_json_block(res["content"])
-                    raw_facts = parsed.get("facts", []) if isinstance(parsed, dict) else []
-                except (ValueError, json.JSONDecodeError):
-                    raw_facts = []
+                raw_facts, parse_ok, salvaged_partial = _extract_read_facts_resilient(res["content"])
+                if not parse_ok:
+                    # Retry once with a tighter compact-JSON cap before failing so truncated output never drops a chunk
+                    retry_prompt = (
+                        f"{prompt}\n\n"
+                        "PREVIOUS OUTPUT WAS NOT VALID JSON. Extract up to 6 concise facts only and "
+                        "close every string, object, and array cleanly in strict compact JSON."
+                    )
+                    res_retry = await self.generate(
+                        stage=BookStage.READ,
+                        prompt=retry_prompt,
+                        model=model,
+                        session_id=project_id,
+                        passed_gates=proj["passed_gates"],
+                        approved_gates=proj["approved_gates"],
+                        client=client,
+                    )
+                    raw_facts, parse_ok, salvaged_partial = _extract_read_facts_resilient(res_retry["content"])
+                    if not parse_ok:
+                        self.ledger.record_event(
+                            task_id=task_id,
+                            project_id=project_id,
+                            stage="READ",
+                            event="chunk_read_parse_failed",
+                            input_text=chunk_text,
+                            output_text=res_retry["content"],
+                            detail=(
+                                f"{doc['filename']} [{offset}..{end_offset}]: unparseable READ JSON; "
+                                "chunk left unread for safe retry."
+                            ),
+                        )
+                        raise ControllerPolicyError(
+                            f"READ stage could not parse JSON for {doc['filename']} chars {offset}..{end_offset}; "
+                            "chunk was NOT marked read so no facts are silently dropped.",
+                            code="READ_JSON_PARSE_FAILED",
+                        )
 
-                if isinstance(raw_facts, list):
-                    for item in raw_facts[:14]:
-                        if not isinstance(item, dict):
-                            continue
-                        quote = str(item.get("quote") or "").strip()
-                        stmt = str(item.get("statement") or "").strip()
-                        key = str(item.get("key") or "").strip()
-                        raw_cat = str(item.get("category") or "source_fact").strip().lower()
-                        ledger_cat = (
-                            raw_cat
-                            if raw_cat in LEDGER_CATEGORIES
-                            else (
-                                "character" if raw_cat in ("person", "figure")
-                                else "timeline" if raw_cat in ("date", "event", "chronology")
-                                else "definition" if raw_cat in ("term", "concept")
-                                else "terminology" if raw_cat in ("jargon", "world")
-                                else "source_fact"
-                            )
+                accepted_facts: List[Dict[str, Any]] = []
+                for item in raw_facts[:14]:
+                    if not isinstance(item, dict):
+                        continue
+                    quote = str(item.get("quote") or "").strip()
+                    stmt = str(item.get("statement") or "").strip()
+                    key = str(item.get("key") or "").strip()
+                    raw_cat = str(item.get("category") or "source_fact").strip().lower()
+                    ledger_cat = (
+                        raw_cat
+                        if raw_cat in LEDGER_CATEGORIES
+                        else (
+                            "character" if raw_cat in ("person", "figure")
+                            else "timeline" if raw_cat in ("date", "event", "chronology")
+                            else "definition" if raw_cat in ("term", "concept")
+                            else "terminology" if raw_cat in ("jargon", "world")
+                            else "source_fact"
                         )
-                        if not stmt or not key:
-                            continue
-                        # Deterministic verbatim quote verification (LOTUS anti-hallucination invariant)
-                        if not quote or quote not in chunk_text:
-                            continue
-                        q_rel = chunk_text.find(quote)
-                        q_start = offset + max(0, q_rel)
-                        q_end = q_start + len(quote)
-                        ev = self.ledger.add_evidence_record(
-                            project_id,
-                            doc_id=doc["doc_id"],
-                            doc_filename=doc["filename"],
-                            doc_sha256=doc["sha256"],
-                            start_offset=q_start,
-                            end_offset=q_end,
-                            category=raw_cat,
-                            claim_summary=f"{key}: {stmt}",
-                            verbatim_quote=quote,
-                            pinned=(raw_cat in ("definition", "metric", "fact", "source_fact", "constraint")),
-                        )
-                        evidence_added += 1
-                        entry = {
-                            "category": ledger_cat,
-                            "key": key,
-                            "statement": stmt,
-                            "quote": quote[:320],
-                            "evidence_id": ev["evidence_id"],
-                            "doc_filename": doc["filename"],
-                            "doc_sha256": doc["sha256"][:16],
-                            "chunk_start": offset,
-                            "chunk_end": end_offset,
-                        }
-                        accepted_facts.append(entry)
-                        notes.append(entry)
-                        self.ledger.upsert_ledger_entry(
-                            project_id,
-                            category=ledger_cat,
-                            entry_key=key,
-                            entry_value=stmt,
-                            source_quote=quote,
-                            introduced_at_beat=0,
-                            locked=True,
-                        )
-                        facts_added += 1
+                    )
+                    if not stmt or not key:
+                        continue
+                    # Deterministic verbatim quote verification (exact or whitespace/smart-quote normalized span)
+                    located = locate_verbatim_quote(chunk_text, quote)
+                    if not located:
+                        continue
+                    q_rel_start, q_rel_end, exact_original_quote = located
+                    q_start = offset + q_rel_start
+                    q_end = offset + q_rel_end
+                    ev = self.ledger.add_evidence_record(
+                        project_id,
+                        doc_id=doc["doc_id"],
+                        doc_filename=doc["filename"],
+                        doc_sha256=doc["sha256"],
+                        start_offset=q_start,
+                        end_offset=q_end,
+                        category=raw_cat,
+                        claim_summary=f"{key}: {stmt}",
+                        verbatim_quote=exact_original_quote,
+                        pinned=(raw_cat in ("definition", "metric", "fact", "source_fact", "constraint")),
+                    )
+                    evidence_added += 1
+                    entry = {
+                        "category": ledger_cat,
+                        "key": key,
+                        "statement": stmt,
+                        "quote": exact_original_quote[:320],
+                        "evidence_id": ev["evidence_id"],
+                        "doc_filename": doc["filename"],
+                        "doc_sha256": doc["sha256"][:16],
+                        "chunk_start": offset,
+                        "chunk_end": end_offset,
+                    }
+                    accepted_facts.append(entry)
+                    notes.append(entry)
+                    self.ledger.upsert_ledger_entry(
+                        project_id,
+                        category=ledger_cat,
+                        entry_key=key,
+                        entry_value=stmt,
+                        source_quote=exact_original_quote,
+                        introduced_at_beat=0,
+                        locked=True,
+                    )
+                    facts_added += 1
 
                 updated_doc = self.ledger.record_document_read_range(
                     project_id, doc["doc_id"], offset, end_offset
@@ -1363,12 +1456,9 @@ class QwenBookController:
                 chunks_done += 1
 
                 cov_now = self.ledger.get_source_coverage_status(project_id)
-                total_legacy_bytes = int(proj.get("source_bytes") or cov_now["total_chars"])
-                synced_cursor = (
-                    total_legacy_bytes
-                    if cov_now["all_complete"]
-                    else min(total_legacy_bytes, cov_now["covered_chars"])
-                )
+                total_doc_bytes = int(cov_now.get("total_bytes") or proj.get("source_bytes") or 0)
+                covered_doc_bytes = int(cov_now.get("covered_bytes") or 0)
+                synced_cursor = total_doc_bytes if cov_now["all_complete"] else min(total_doc_bytes, covered_doc_bytes)
                 self.ledger.save_read_progress(project_id, read_cursor=synced_cursor, notes=notes)
                 self.ledger.record_event(
                     task_id=task_id,
@@ -1379,14 +1469,16 @@ class QwenBookController:
                     output_text=json.dumps(accepted_facts),
                     detail=(
                         f"{doc['filename']} [{updated_doc['percent_read']}%]; "
-                        f"verified {len(accepted_facts)} SHA-256 verbatim evidence record(s)."
+                        f"verified {len(accepted_facts)} SHA-256 verbatim evidence record(s)"
+                        + (" (salvaged from truncated JSON)." if salvaged_partial else ".")
                     ),
                 )
 
         coverage = self.ledger.get_source_coverage_status(project_id)
         completed = bool(coverage["all_complete"])
-        total_bytes = int(proj.get("source_bytes") or coverage["total_chars"])
-        final_cursor = total_bytes if completed else min(total_bytes, coverage["covered_chars"])
+        total_bytes = int(coverage.get("total_bytes") or proj.get("source_bytes") or 0)
+        covered_bytes = int(coverage.get("covered_bytes") or 0)
+        final_cursor = total_bytes if completed else min(total_bytes, covered_bytes)
         self.ledger.save_read_progress(project_id, read_cursor=final_cursor, notes=notes)
         if completed:
             self.ledger.mark_gate_passed(project_id, BookStage.READ.value, auto_approve=True)
@@ -1406,6 +1498,8 @@ class QwenBookController:
             "chunks_processed": chunks_done,
             "read_cursor": final_cursor,
             "total_bytes": total_bytes,
+            "covered_chars": int(coverage.get("covered_chars") or 0),
+            "total_chars": int(coverage.get("total_chars") or 0),
             "facts_added": facts_added,
             "evidence_added": evidence_added,
             "total_notes": len(notes),
@@ -1437,9 +1531,12 @@ class QwenBookController:
                 "Source-Locked research mode requires at least one uploaded or pasted source document before CONCEPT.",
                 code="SOURCE_DOSSIER_REQUIRED",
             )
-        if (coverage["docs_total"] > 0 and not coverage["all_complete"]) or (
-            proj.get("source_bytes", 0) > 0 and int(proj.get("read_cursor") or 0) < proj["source_bytes"]
-        ):
+        needs_read = (
+            (not coverage["all_complete"])
+            if coverage["docs_total"] > 0
+            else (proj.get("source_bytes", 0) > 0 and int(proj.get("read_cursor") or 0) < proj["source_bytes"])
+        )
+        if needs_read:
             await self.read_source_chunks(project_id, model=model, client=client)
             proj = self.ledger.get_project(project_id)  # type: ignore[assignment]
 
@@ -1527,7 +1624,8 @@ class QwenBookController:
             f"Concepts: {json.dumps(proj.get('concept') or {}, default=str)}\n"
             f"Style Guide: {proj.get('style_guide') or 'Grounded, human-cadenced prose.'}\n"
             f"Locked Ledger & Source Facts:\n{ledger_block}\n"
-            f"This book will be decomposed into {proj['target_beats']} granular beats (700-1000 words each)."
+            f"This book will be decomposed into {proj['target_beats']} granular beats "
+            f"({int(proj.get('min_words') or mod.default_min_words)}-{int(proj.get('target_words') or mod.default_target_words)} words each)."
         )
         res = await self.generate(
             stage=BookStage.OUTLINE,
@@ -1591,7 +1689,8 @@ class QwenBookController:
             f"Outline:\n{outline_excerpt}\n\n"
             f"Locked Ledger:\n{ledger_block}\n\n"
             f"Produce a structured JSON plan of {min(30, total)} anchor scenes across {chapter_count} chapters "
-            f"(which the controller will deterministically expand to {total} granular 700-1000 word beats). "
+            f"(which the controller will deterministically expand to {total} granular "
+            f"{int(proj.get('min_words') or mod.default_min_words)}-{int(proj.get('target_words') or mod.default_target_words)} word beats). "
             'Return strictly JSON: {"beats": [{"chapter_number": 1, "title": "...", "objective": "...", "is_narrative": true}]}'
         )
         res = await self.generate(
@@ -1712,6 +1811,10 @@ class QwenBookController:
             target_words=anchor_words_goal,
         )
         anchor_wc = count_words(prose_anchor)
+        draft_output_tokens = min(
+            STAGE_SPECS[BookStage.BEAT_DRAFT].max_tokens,
+            max(1800, int(target_words * 2.4)),
+        )
         return build_beat_context_packet(
             proj=proj,
             beat=beat,
@@ -1726,6 +1829,9 @@ class QwenBookController:
             prose_anchor=prose_anchor,
             prose_anchor_words=anchor_wc,
             max_evidence_chars=7500,
+            num_ctx=self.policy.num_ctx,
+            output_tokens_reserve=draft_output_tokens,
+            system_chars_reserve=len(STAGE_SPECS[BookStage.BEAT_DRAFT].system_contract) + 256,
         )
 
     async def draft_beat_with_gates(
@@ -2092,14 +2198,20 @@ class QwenBookController:
         rules = self.policy.style_rules(min_words_override=min_words)
         rules.ban_narrative_bullets = bool(self.policy.ban_narrative_bullets and mod.ban_narrative_bullets)
         rules.ban_discipline_signposting = bool(self.policy.ban_discipline_signposting and mod.ban_discipline_signposting)
+        is_narrative = bool(beat["is_narrative"]) and mod.is_narrative_default
         locked_ledger = self.ledger.render_locked_ledger_prompt(project_id)
+        edit_format_rule = (
+            "Return ONLY the revised prose in continuous paragraphs with zero em dashes, zero bullets, zero filler openers, and zero preamble."
+            if is_narrative
+            else "Return ONLY the revised text directly (structured step lists allowed where helpful) with zero em dashes, zero filler openers, and zero preamble."
+        )
         prompt = (
             f"{module_block}\n"
             f"EDIT INSTRUCTIONS: {instructions.strip()}\n"
             f"MINIMUM WORD FLOOR: {min_words} words.\n"
             f"LOCKED CANON LEDGER:\n{locked_ledger}\n\n"
             f"CURRENT BEAT #{beat_index} PROSE:\n{beat['prose']}\n\n"
-            "Return ONLY the revised prose with zero em dashes, zero bullets, zero filler openers, and zero preamble."
+            f"{edit_format_rule}"
         )
         res = await self.generate(
             stage=BookStage.EDIT,
@@ -2115,7 +2227,7 @@ class QwenBookController:
             revised,
             rules=rules,
             is_final_beat=bool(beat["is_final"]),
-            is_narrative=bool(beat["is_narrative"]),
+            is_narrative=is_narrative,
         )
         corpus_texts, evidence_quotes = self.ledger.get_all_corpus_texts(project_id)
         research_mode = normalize_research_mode(proj.get("research_mode"), mod)
@@ -2372,9 +2484,12 @@ class QwenBookController:
 
         # 1. Finish chunked multi-doc READ coverage before CONCEPT
         coverage = self.ledger.get_source_coverage_status(project_id)
-        if (coverage["docs_total"] > 0 and not coverage["all_complete"]) or (
-            proj.get("source_bytes", 0) > 0 and int(proj.get("read_cursor") or 0) < proj["source_bytes"]
-        ):
+        needs_read = (
+            (not coverage["all_complete"])
+            if coverage["docs_total"] > 0
+            else (proj.get("source_bytes", 0) > 0 and int(proj.get("read_cursor") or 0) < proj["source_bytes"])
+        )
+        if needs_read:
             self.ledger.set_autopilot_state(project_id, enabled=True, status="reading_source")
             await self.read_source_chunks(project_id, max_chunks=4, model=model)
             return "continue"
