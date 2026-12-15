@@ -255,10 +255,10 @@ STAGE_SPECS: Dict[BookStage, StageSpec] = {
     ),
     BookStage.SENTENCE_REVIEW: StageSpec(
         stage=BookStage.SENTENCE_REVIEW,
-        max_tokens=1800,
+        max_tokens=600,
         temperature=0.35,
         max_prompt_chars=22_000,
-        require_json=True,
+        require_json=False,
         system_contract=(
             "You are a strict human-cadence line editor reviewing prose sentence by sentence. "
             "Output ONLY valid JSON with no markdown fences, no commentary, and no <think> tags. "
