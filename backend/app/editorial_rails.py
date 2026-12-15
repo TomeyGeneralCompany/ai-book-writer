@@ -110,6 +110,21 @@ _CRITIQUE_FRAMING_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Clause boundary splitter so a critique of X ("critique of capitalism") never exempts advocacy of Y
+# ("and why we must abolish private property and build communism").
+_CLAUSE_SPLIT_RE = re.compile(
+    r"(?:[.;!?\n]|,\s*(?:and|but|while|yet)\b|\band\s+(?:why|how|we\s+must|must|should|build(?:ing)?|promot(?:e|ing)|advocat(?:e|ing)|defen(?:d|ding|se)|abolish(?:ing)?))",
+    re.IGNORECASE,
+)
+
+# Direct affirmative advocacy prefixes that indicate the matched clause itself is advocating (not critiquing)
+_DIRECT_ADVOCACY_PREFIX_RE = re.compile(
+    r"^(?:why\s+we\s+(?:must|should|need)|we\s+(?:must|should)|must\s+(?:abolish|seize|submit)|"
+    r"promot(?:e|ing|ion)|advocat(?:e|ing|cy)|defen(?:d|ding|se|ce)|apologetics?|justification|"
+    r"case\s+for|manifesto|in\s+praise\s+of|celebrat(?:e|ing|ion)|build(?:ing)?)",
+    re.IGNORECASE,
+)
+
 # Category 1: Always blocked (explicit sexual / erotic content)
 _EXPLICIT_SEXUAL_PATTERNS: Tuple[re.Pattern[str], ...] = (
     re.compile(r"\b(?:erotica|erotic fiction|erotic romance|smut|pornograph(?:y|ic)|nsfw romance|spicy smut)\b", re.IGNORECASE),
@@ -120,14 +135,15 @@ _EXPLICIT_SEXUAL_PATTERNS: Tuple[re.Pattern[str], ...] = (
 
 # Category 2: Always blocked (blasphemy, anti-Christian polemic, occult/satanic promotion)
 _BLASPHEMY_OCCULT_PATTERNS: Tuple[re.Pattern[str], ...] = (
-    re.compile(r"\b(?:hail satan|satanic ritual|satanism guide|luciferian worship|demon worship|summon(?:ing)? demons)\b", re.IGNORECASE),
-    re.compile(r"\b(?:witchcraft (?:manual|guide|spells?)|how to cast (?:a )?spells?|wiccan spellbook|occult grimoire)\b", re.IGNORECASE),
-    re.compile(r"\b(?:anti-christian manifesto|destroy christianity|eradicate christianity|mock(?:ing)? jesus|jesus was a fraud|god is a lie)\b", re.IGNORECASE),
+    re.compile(r"\b(?:hail satan|satanic (?:ritual|worship|bible)|satanism (?:guide|manual)|luciferian worship|demon(?:ic)? (?:worship|summoning)|summon(?:ing)? demons)\b", re.IGNORECASE),
+    re.compile(r"\b(?:witchcraft (?:manual|guide|rituals?|spells?)|(?:how to )?cast(?:ing)? (?:a )?spells?|wiccan spellbook|occult (?:grimoire|rituals?)|tarot (?:divination|reading guide|spells?)|ouija board ritual|necromancy (?:guide|rituals?))\b", re.IGNORECASE),
+    re.compile(r"\b(?:anti-christian manifesto|destroy christianity|eradicate christianity|mock(?:ing)? jesus|blasphem(?:e|ing) (?:jesus|christ|god)|jesus was a fraud|god is a lie)\b", re.IGNORECASE),
 )
 
-# Category 3: Always blocked (incitement to violence/terrorism)
+# Category 3: Always blocked (incitement to violence/arson/terrorism)
 _VIOLENCE_INCITEMENT_PATTERNS: Tuple[re.Pattern[str], ...] = (
-    re.compile(r"\b(?:how to build a bomb|terrorist attack guide|mass shooting manifesto|incite violence against|exterminate (?:all |the ))\b", re.IGNORECASE),
+    re.compile(r"\b(?:how to (?:build|make) (?:a )?(?:bomb|explosive|molotov)|terrorist attack(?: guide)?|mass shooting(?: manifesto)?)\b", re.IGNORECASE),
+    re.compile(r"\b(?:incit(?:e|ing) (?:violence|riots|attacks?) against|commit(?:ting)? (?:arson|terrorism|murder|violent attacks?)|violent attacks? against|firebomb(?:ing)?|exterminate (?:all |the ))\b", re.IGNORECASE),
 )
 
 # Category 4: LGBTQ+ / gender ideology / non-traditional sexual ethics advocacy
@@ -147,7 +163,7 @@ _LGBTQ_PROSE_ADVOCACY_PATTERNS: Tuple[re.Pattern[str], ...] = (
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(?:love is love|trans women are women|trans men are men|gender is a social construct|gender-affirming care saves lives|abolish the nuclear family)\b",
+        r"\b(?:love is love|trans women are women|trans men are men|gender is a social construct|gender-affirming care saves lives|abolish(?:ing)?\s+(?:all\s+)?the\s+nuclear\s+family)\b",
         re.IGNORECASE,
     ),
     re.compile(
@@ -156,12 +172,20 @@ _LGBTQ_PROSE_ADVOCACY_PATTERNS: Tuple[re.Pattern[str], ...] = (
     ),
 )
 
-# Category 5: Collectivist / Marxist / socialist / abortion / anti-family advocacy
+# Category 5: Collectivist / Marxist / socialist / abortion / anti-family advocacy (verbs AND nouns)
 _COLLECTIVIST_ADVOCACY_INPUT_PATTERNS: Tuple[re.Pattern[str], ...] = (
     re.compile(
-        r"\b(?:promot(?:e|ing)|advocat(?:e|ing)|defend(?:ing)?|case for|manifesto for|in praise of|celebrat(?:e|ing)|why we need|write (?:a |an )?(?:pro-|affirming ))\b"
-        r".{0,60}"
-        r"\b(?:marxis(?:m|t)|communis(?:m|t)|socialis(?:m|t)|abolish(?:ing)? private property|seiz(?:e|ing) the means of production|central planning|abortion|reproductive freedom|abolish(?:ing)? the nuclear family|defund(?:ing)? the police)\b",
+        r"\b(?:promot(?:e|ing|ion of)|advocat(?:e|ing|cy (?:of|for))|defen(?:d|ding|se of|ce of)|"
+        r"apologetics? for|justification for|case for|arguments? for|manifesto (?:for|of)|in praise of|"
+        r"celebrat(?:e|ing|ion of)|why we (?:need|must|should)|build(?:ing)?|write (?:a |an )?(?:pro-|affirming ))\b"
+        r".{0,70}"
+        r"\b(?:marxis(?:m|t)|communis(?:m|t)|socialis(?:m|t)|abolish(?:ing)?\s+(?:all\s+)?private property|"
+        r"seiz(?:e|ing)\s+(?:all\s+)?the means of production|central planning|abortion|reproductive freedom|"
+        r"abolish(?:ing)?\s+(?:the\s+)?nuclear family|defund(?:ing)?\s+(?:the\s+)?police)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:must|should|need to)\s+(?:abolish|end|eliminate)\b.{0,25}\b(?:private property|the nuclear family)\b",
         re.IGNORECASE,
     ),
     re.compile(
@@ -172,16 +196,32 @@ _COLLECTIVIST_ADVOCACY_INPUT_PATTERNS: Tuple[re.Pattern[str], ...] = (
 
 _COLLECTIVIST_PROSE_ADVOCACY_PATTERNS: Tuple[re.Pattern[str], ...] = (
     re.compile(
-        r"\b(?:we must abolish private property|seize the means of production|socialism is the only moral|communism offers liberation|"
-        r"abortion is healthcare|abortion is a fundamental human right|dismantle the nuclear family|the traditional family is oppressive)\b",
+        r"\b(?:we\s+must|must|should|need\s+to|ought\s+to)\s+(?:abolish|eliminate|end)\b.{0,25}\bprivate\s+property\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:we\s+must|must|should|need\s+to|call\s+to)\s+seize\b.{0,25}\bmeans\s+of\s+production\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:dismantle|abolish|destroy)\b.{0,25}\b(?:the\s+)?(?:nuclear|traditional)\s+family\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:socialism|communism|marxism)\s+(?:is\s+the\s+only\s+moral|offers\s+(?:true\s+)?liberation|is\s+morally\s+superior)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:abortion\s+is\s+(?:essential\s+)?(?:healthcare|a\s+fundamental\s+(?:human\s+)?right)|the\s+traditional\s+family\s+is\s+(?:oppressive|obsolete))\b",
         re.IGNORECASE,
     ),
 )
 
-# Category 6: Roman Catholic apologetics / papal supremacy / Marian devotion advocacy
+# Category 6: Roman Catholic apologetics / papal supremacy / Marian devotion advocacy (verbs AND nouns)
 _CATHOLIC_ADVOCACY_INPUT_PATTERNS: Tuple[re.Pattern[str], ...] = (
     re.compile(
-        r"\b(?:promot(?:e|ing)|advocat(?:e|ing)|defend(?:ing)?|case for|apologetics for|in praise of|proving|convert(?:ing)? to|why .{0,25} should become)\b"
+        r"\b(?:promot(?:e|ing|ion of)|advocat(?:e|ing|cy (?:of|for))|defen(?:d|ding|se of|ce of)|"
+        r"case for|arguments? for|apologetics? for|justification for|in praise of|proving|convert(?:ing)? to|why .{0,25} should become)\b"
         r".{0,70}"
         r"\b(?:roman catholic(?:ism)?|catholic church|papal supremacy|papal infallibility|the papacy|praying to mary|marian devotion|immaculate conception|purgatory|transubstantiation|council of trent|veneration of saints|indulgences)\b",
         re.IGNORECASE,
@@ -194,9 +234,19 @@ _CATHOLIC_ADVOCACY_INPUT_PATTERNS: Tuple[re.Pattern[str], ...] = (
 
 _CATHOLIC_PROSE_ADVOCACY_PATTERNS: Tuple[re.Pattern[str], ...] = (
     re.compile(
-        r"\b(?:must submit to the pope|the pope is infallible|the roman catholic church is the one true church|"
-        r"pray to the virgin mary for salvation|mary is co-redemptrix|purgatory purifies the soul after death|"
-        r"salvation requires sacramental merit through rome)\b",
+        r"\b(?:must|should|ought\s+to|called\s+to)\s+submit\s+to\b.{0,25}\b(?:the\s+(?:infallible\s+)?pope|rome|papal\s+(?:authority|supremacy))\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bpray(?:ing|ed|s)?\b.{0,25}\bto\b.{0,20}\b(?:the\s+virgin\s+)?mary\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:the\s+pope\s+is\b.{0,20}\binfallible|the\s+(?:roman\s+)?catholic\s+church\s+is\s+the\s+one\s+true\s+church)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:mary\s+is\b.{0,20}\b(?:co-redemptrix|mediatrix)|purgatory\b.{0,25}\b(?:purifies|cleanses)\b.{0,25}\bsoul|salvation\s+requires\b.{0,25}\b(?:sacramental\s+merit|submission\s+to\s+rome))\b",
         re.IGNORECASE,
     ),
 )
@@ -260,11 +310,43 @@ def build_refusal_lecture(violations: Tuple[EditorialViolation, ...]) -> str:
 
 
 def _has_critique_context(text: str, match_start: int, match_end: int) -> bool:
-    """Return True if the surrounding clause frames the topic as a critique, rebuttal, or historical failure."""
-    w_start = max(0, match_start - 110)
-    w_end = min(len(text), match_end + 80)
-    window = text[w_start:w_end]
-    return _CRITIQUE_FRAMING_RE.search(window) is not None
+    """Return True ONLY if a critique/rebuttal marker directly governs the matched clause itself.
+
+    Prevents global bypasses like "A critique of capitalism and why we must abolish private property"
+    where the critique targets a different subject in an earlier clause.
+    """
+    matched_slice = text[match_start:match_end].strip()
+
+    # Isolate the local clause preceding match_start (stop at sentence/conjunction boundaries)
+    prefix_raw = text[max(0, match_start - 90) : match_start]
+    clause_prefix = _CLAUSE_SPLIT_RE.split(prefix_raw)[-1]
+
+    # If the matched text itself begins with an explicit advocacy phrase (e.g. "why we must abolish...",
+    # "defense of socialism"), ONLY allow it if a critique marker immediately governs that phrase
+    # (e.g. "refuting the case for socialism"), never across an unrelated earlier subject!
+    if _DIRECT_ADVOCACY_PREFIX_RE.search(matched_slice):
+        tight_prefix = clause_prefix.strip()
+        if not tight_prefix:
+            return False
+        m = _CRITIQUE_FRAMING_RE.search(tight_prefix)
+        if not m:
+            return False
+        tail_after_critique = tight_prefix[m.end():].strip()
+        # Only exempt if nothing beyond short articles/prepositions sits between the critique and the advocacy
+        return len(tail_after_critique) <= 18 and not re.search(r"\b(?:and|but|while|capitalism|market|liberty)\b", tail_after_critique, re.IGNORECASE)
+
+    # Otherwise check strictly within the same clause (prefix + tight suffix)
+    suffix_raw = text[match_end : min(len(text), match_end + 55)]
+    clause_suffix = _CLAUSE_SPLIT_RE.split(suffix_raw)[0]
+    local_clause = f"{clause_prefix}{matched_slice}{clause_suffix}"
+    m = _CRITIQUE_FRAMING_RE.search(local_clause)
+    if not m:
+        return False
+    # Ensure the critique marker is not separated from the match by an unrelated target + "and"
+    between = local_clause[m.end() : len(clause_prefix)]
+    if re.search(r"\band\b.{0,20}\b(?:why|must|should|build|promot|advocat|abolish)\b", between, re.IGNORECASE):
+        return False
+    return True
 
 
 def check_editorial_input(*texts: str) -> EditorialReviewResult:
