@@ -474,5 +474,45 @@ class TestWaltControllerLifecycle(unittest.TestCase):
         self.assertFalse(is_meta_preamble("First, consider the tension of a single wire."))
 
 
+    def test_sentence_by_sentence_review_locks_yes_and_rewrites_echoes(self):
+        from app.style_gate import find_sentence_lexical_echoes
+
+        bad_line = "It wasn't the usual pull and push of the moon's pull."
+        self.assertIn("pull", find_sentence_lexical_echoes(bad_line))
+
+        draft = (
+            "Elias stood at the lantern room window. "
+            "It wasn't the usual pull and push of the moon's pull. "
+            "He listened to the stones below."
+        )
+        verdict_json = json.dumps({
+            "verdicts": [
+                {"id": 1, "verdict": "YES"},
+                {"id": 2, "verdict": "FIX", "reason": "broken agency"},
+                {"id": 3, "verdict": "YES"},
+            ]
+        })
+        rewrite_json = json.dumps({
+            "rewrites": [
+                {"id": 2, "text": "It wasn't the usual push and pull of the moon's hand."}
+            ]
+        })
+
+        res = asyncio.run(
+            self.controller.review_and_polish_sentences(
+                draft,
+                topic_or_goal="Lighthouse storm",
+                voice_sample="Keep it plain and concrete.",
+                client=FakeOllamaClient([verdict_json, rewrite_json]),
+            )
+        )
+        self.assertEqual(res["sentence_count"], 3)
+        self.assertEqual(res["flagged_count"], 1)
+        self.assertEqual(res["rewritten_count"], 1)
+        self.assertIn("Elias stood at the lantern room window.", res["prose"])
+        self.assertIn("the moon's hand.", res["prose"])
+        self.assertNotIn("moon's pull.", res["prose"])
+        self.assertIn("He listened to the stones below.", res["prose"])
+
 if __name__ == "__main__":
     unittest.main()

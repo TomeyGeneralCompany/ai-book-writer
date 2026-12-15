@@ -364,3 +364,51 @@ def lint_beat_prose(
         violations=violations,
         repair_instructions="\n".join(repair_lines),
     )
+
+
+_ECHO_STOPWORDS = frozenset({
+    "the", "and", "that", "this", "with", "from", "into", "unto", "upon",
+    "have", "has", "had", "were", "was", "are", "been", "being", "will",
+    "would", "could", "should", "shall", "might", "must", "can", "did",
+    "does", "doing", "done", "for", "not", "but", "yet", "nor", "than",
+    "then", "when", "where", "which", "who", "whom", "whose", "what",
+    "why", "how", "there", "their", "theirs", "them", "they", "these",
+    "those", "your", "yours", "ours", "his", "hers", "its", "her", "him",
+    "she", "you", "one", "two", "some", "any", "all", "more", "most",
+    "very", "just", "only", "also", "even", "still", "back", "over",
+    "under", "through", "about", "after", "before", "between", "while",
+    "because", "since", "until", "though", "although", "like", "such",
+})
+
+_SENTENCE_SPLIT_RE = re.compile(
+    r"(?<!\bMr)(?<!\bMrs)(?<!\bMs)(?<!\bDr)(?<!\bSt)(?<!\bProf)"
+    r"(?:(?<=[.!?])|(?<=[.!?][\"”’')]))\s+(?=[A-Z“\"‘'(])"
+)
+
+
+def split_paragraphs_and_sentences(text: str) -> List[List[str]]:
+    """Split prose into paragraphs, and each paragraph into sentences."""
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n+", (text or "").strip()) if p.strip()]
+    result: List[List[str]] = []
+    for para in paragraphs:
+        collapsed = re.sub(r"\s+", " ", para).strip()
+        sents = [s.strip() for s in _SENTENCE_SPLIT_RE.split(collapsed) if s.strip()]
+        if sents:
+            result.append(sents)
+    return result
+
+
+def reconstruct_paragraphs(paragraphs: List[List[str]]) -> str:
+    """Reassemble paragraph/sentence lists back into clean double-newline prose."""
+    return "\n\n".join(" ".join(s.strip() for s in para if s.strip()) for para in paragraphs if para)
+
+
+def find_sentence_lexical_echoes(sentence: str) -> List[str]:
+    """Detect awkward same-sentence content-word repetitions (e.g. 'pull ... pull')."""
+    words = [w.lower().strip("’'-") for w in _WORD_RE.findall(sentence or "")]
+    counts: Dict[str, int] = {}
+    for w in words:
+        if len(w) < 4 or w in _ECHO_STOPWORDS or w.isdigit():
+            continue
+        counts[w] = counts.get(w, 0) + 1
+    return sorted(w for w, c in counts.items() if c >= 2)

@@ -51,7 +51,10 @@ from .book_ledger import BookLedgerStore, book_ledger
 from .style_gate import (
     StyleGateRules,
     count_words,
+    find_sentence_lexical_echoes,
     lint_beat_prose,
+    reconstruct_paragraphs,
+    split_paragraphs_and_sentences,
     strip_reasoning_tags,
 )
 
@@ -94,6 +97,7 @@ class BookStage(str, Enum):
     LEDGER_EXTRACT = "ledger_extract"
     EDIT = "edit"
     CONTINUITY = "continuity"
+    SENTENCE_REVIEW = "sentence_review"
     QUICK_TEST = "quick_test"
 
 
@@ -121,6 +125,7 @@ STAGE_PREREQUISITES: Dict[BookStage, Tuple[BookStage, ...]] = {
     BookStage.LEDGER_EXTRACT: (BookStage.BEAT_DRAFT,),
     BookStage.EDIT: (BookStage.BEAT_DRAFT,),
     BookStage.CONTINUITY: (BookStage.BEAT_DRAFT,),
+    BookStage.SENTENCE_REVIEW: (),
     BookStage.QUICK_TEST: (),
 }
 
@@ -248,6 +253,19 @@ STAGE_SPECS: Dict[BookStage, StageSpec] = {
             '{"passed": true, "critical_conflicts": [], "timeline_issues": [], "character_issues": [], "notes": []}.'
         ),
     ),
+    BookStage.SENTENCE_REVIEW: StageSpec(
+        stage=BookStage.SENTENCE_REVIEW,
+        max_tokens=1800,
+        temperature=0.35,
+        max_prompt_chars=22_000,
+        require_json=True,
+        system_contract=(
+            "You are a strict human-cadence line editor reviewing prose sentence by sentence. "
+            "Output ONLY valid JSON with no markdown fences, no commentary, and no <think> tags. "
+            "Flag sentences with repeated words, broken metaphors/agency, or stiff textbook AI phrasing, "
+            "and rewrite flagged sentences so they read like natural spoken English."
+        ),
+    ),
     BookStage.QUICK_TEST: StageSpec(
         stage=BookStage.QUICK_TEST,
         max_tokens=1600,
@@ -311,10 +329,13 @@ class ControllerPolicy:
     ban_narrative_bullets: bool = True
     ban_nonfinal_wrapup: bool = True
     ban_meta_preamble: bool = True
+    sentence_review_enabled: bool = True
+    voice_sample: str = ""
     allowed_stages: Tuple[BookStage, ...] = (
         *STAGE_ORDER,
         BookStage.READ,
         BookStage.LEDGER_EXTRACT,
+        BookStage.SENTENCE_REVIEW,
         BookStage.QUICK_TEST,
     )
 
@@ -376,6 +397,8 @@ class ControllerPolicy:
             ban_narrative_bullets=bool(cfg.get("ban_narrative_bullets", True)),
             ban_nonfinal_wrapup=bool(cfg.get("ban_nonfinal_wrapup", True)),
             ban_meta_preamble=bool(cfg.get("ban_meta_preamble", True)),
+            sentence_review_enabled=bool(cfg.get("sentence_review_enabled", True)),
+            voice_sample=str(cfg.get("voice_sample") or "").strip()[:3000],
         )
 
     def to_config_dict(self) -> Dict[str, Any]:
@@ -413,6 +436,8 @@ class ControllerPolicy:
             "ban_narrative_bullets": self.ban_narrative_bullets,
             "ban_nonfinal_wrapup": self.ban_nonfinal_wrapup,
             "ban_meta_preamble": self.ban_meta_preamble,
+            "sentence_review_enabled": self.sentence_review_enabled,
+            "voice_sample": self.voice_sample,
         }
 
     def style_rules(self, *, min_words_override: Optional[int] = None) -> StyleGateRules:
@@ -1551,6 +1576,24 @@ class QwenBookController:
                 lease_owner=_PROCESS_INSTANCE_ID,
             )
 
+            sentence_review_summary = None
+            if self.policy.sentence_review_enabled and client is None and candidate_prose:
+                sr = await self.review_and_polish_sentences(
+                    candidate_prose,
+                    topic_or_goal=f"Beat #{beat_index}: {beat_title}",
+                    model=model,
+                    session_id=project_id,
+                    passed_gates=proj["passed_gates"],
+                    approved_gates=proj["approved_gates"],
+                )
+                candidate_prose = sr["prose"]
+                sentence_review_summary = {
+                    "sentence_count": sr["sentence_count"],
+                    "flagged_count": sr["flagged_count"],
+                    "rewritten_count": sr["rewritten_count"],
+                }
+                self.ledger.stage_pending_beat(project_id, beat_index, pending_prose=candidate_prose, attempts=attempt)
+
             # DETERMINISTIC REVIEW GATE (Anti-LLM Style Gate + WALT Meta-Preamble Guard)
             lint_res = lint_beat_prose(
                 candidate_prose,
@@ -1622,6 +1665,7 @@ class QwenBookController:
                     "anchor_words_used": anchor_wc,
                     "ledger_entries_added": extracted_count,
                     "lint_report": lint_res.to_dict(),
+                    "sentence_review": sentence_review_summary,
                     "attempt_history": history,
                 }
 
@@ -2020,6 +2064,173 @@ class QwenBookController:
     # Standalone 500-Word Random-Topic Smoke Test
     # ------------------------------------------------------------------
 
+    async def review_and_polish_sentences(
+        self,
+        prose: str,
+        *,
+        topic_or_goal: str = "",
+        voice_sample: Optional[str] = None,
+        model: Optional[str] = None,
+        session_id: str = "sentence-review",
+        passed_gates: Optional[Iterable[str]] = None,
+        approved_gates: Optional[Iterable[str]] = None,
+        client: Optional[httpx.AsyncClient] = None,
+    ) -> Dict[str, Any]:
+        """Controller-driven sentence-by-sentence review: YES locks sentence, FIX rewrites only that sentence."""
+        paragraphs = split_paragraphs_and_sentences(prose)
+        if not paragraphs:
+            return {
+                "prose": prose,
+                "sentence_count": 0,
+                "flagged_count": 0,
+                "rewritten_count": 0,
+                "verdicts": [],
+                "rewrites": [],
+            }
+
+        indexed: List[Tuple[int, int, int, str]] = []
+        idx = 1
+        for p_i, para in enumerate(paragraphs):
+            for s_i, sent in enumerate(para):
+                indexed.append((idx, p_i, s_i, sent))
+                idx += 1
+
+        det_flags: Dict[int, str] = {}
+        for sid, _pi, _si, sent in indexed:
+            echoes = find_sentence_lexical_echoes(sent)
+            if echoes:
+                det_flags[sid] = f"awkward word repetition ({', '.join(echoes)})"
+
+        numbered_lines = "\n".join(f"[{sid}] {sent}" for sid, _pi, _si, sent in indexed)
+        anchor_voice = (voice_sample if voice_sample is not None else self.policy.voice_sample).strip()
+        voice_block = (
+            f"TARGET HUMAN VOICE SAMPLE (match this natural cadence, not textbook prose):\n{anchor_voice[:1500]}\n\n"
+            if anchor_voice
+            else ""
+        )
+
+        review_prompt = (
+            f"GOAL / CONTEXT: {topic_or_goal or 'Narrative prose'}\n\n"
+            f"{voice_block}"
+            "EXAMPLES OF WHAT TO FLAG AS FIX:\n"
+            "- Broken echo/agency: \"It wasn't the usual pull and push of the moon's pull.\" -> FIX: repeats 'pull' and drops the moon's agency (should be like 'the push and pull of the moon's hand').\n"
+            "- Stiff AI phrasing: \"Principally, the mechanism served to facilitate thermal transfer.\" -> FIX: sounds robotic; humans say 'it pulled the heat out' or 'heat moved to the cold side'.\n\n"
+            "Review EVERY numbered sentence below. Output ONLY JSON:\n"
+            '{"verdicts": [{"id": 1, "verdict": "YES"}, {"id": 2, "verdict": "FIX", "reason": "short specific reason"}]}\n\n'
+            f"SENTENCES:\n{numbered_lines}"
+        )
+
+        verdict_res = await self.generate(
+            stage=BookStage.SENTENCE_REVIEW,
+            prompt=review_prompt[:18_000],
+            model=model,
+            session_id=session_id,
+            passed_gates=passed_gates,
+            approved_gates=approved_gates,
+            max_tokens=1400,
+            client=client,
+        )
+
+        llm_flags: Dict[int, str] = {}
+        verdicts_out: List[Dict[str, Any]] = []
+        try:
+            parsed = _extract_json_block(verdict_res["content"])
+            raw_verdicts = parsed.get("verdicts", []) if isinstance(parsed, dict) else []
+            for item in raw_verdicts:
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    sid = int(item.get("id", 0))
+                except (TypeError, ValueError):
+                    continue
+                v = str(item.get("verdict", "YES")).strip().upper()
+                reason = str(item.get("reason", "")).strip()
+                if v == "FIX" and 1 <= sid <= len(indexed):
+                    llm_flags[sid] = reason or "awkward phrasing or unnatural cadence"
+        except Exception:
+            pass
+
+        merged_flags: Dict[int, str] = {}
+        for sid, _pi, _si, _sent in indexed:
+            reasons: List[str] = []
+            if sid in det_flags:
+                reasons.append(det_flags[sid])
+            if sid in llm_flags:
+                reasons.append(llm_flags[sid])
+            if reasons:
+                merged_flags[sid] = "; ".join(reasons)
+                verdicts_out.append({"id": sid, "verdict": "FIX", "reason": merged_flags[sid]})
+            else:
+                verdicts_out.append({"id": sid, "verdict": "YES", "reason": ""})
+
+        if not merged_flags:
+            return {
+                "prose": prose,
+                "sentence_count": len(indexed),
+                "flagged_count": 0,
+                "rewritten_count": 0,
+                "verdicts": verdicts_out,
+                "rewrites": [],
+            }
+
+        flagged_items = [item for item in indexed if item[0] in merged_flags][:12]
+        fix_lines = "\n".join(
+            f"[{sid}] ORIGINAL: {sent}\nFIX REASON: {merged_flags[sid]}"
+            for sid, _pi, _si, sent in flagged_items
+        )
+        rewrite_prompt = (
+            f"{voice_block}"
+            "Rewrite ONLY the flagged sentences below. Fix the exact reason given. "
+            "Keep the same meaning, POV, tense, and natural spoken-English rhythm. "
+            "Zero em dashes, zero repeated words in the same sentence, zero meta-chatter.\n"
+            'Output ONLY JSON: {"rewrites": [{"id": 4, "text": "clean rewritten sentence"}]}\n\n'
+            f"{fix_lines}"
+        )
+
+        rewrite_res = await self.generate(
+            stage=BookStage.SENTENCE_REVIEW,
+            prompt=rewrite_prompt[:18_000],
+            model=model,
+            session_id=session_id,
+            passed_gates=passed_gates,
+            approved_gates=approved_gates,
+            max_tokens=1400,
+            client=client,
+        )
+
+        applied_rewrites: List[Dict[str, Any]] = []
+        by_id = {sid: (pi, si, sent) for sid, pi, si, sent in indexed}
+        try:
+            parsed_rw = _extract_json_block(rewrite_res["content"])
+            raw_rw = parsed_rw.get("rewrites", []) if isinstance(parsed_rw, dict) else []
+            for item in raw_rw:
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    sid = int(item.get("id", 0))
+                except (TypeError, ValueError):
+                    continue
+                if sid not in merged_flags or sid not in by_id:
+                    continue
+                new_text = strip_reasoning_tags(str(item.get("text") or "")).strip()
+                if not new_text or len(new_text) < 4:
+                    continue
+                pi, si, old_sent = by_id[sid]
+                paragraphs[pi][si] = new_text
+                applied_rewrites.append({"id": sid, "old": old_sent, "new": new_text, "reason": merged_flags[sid]})
+        except Exception:
+            pass
+
+        polished = reconstruct_paragraphs(paragraphs) if applied_rewrites else prose
+        return {
+            "prose": polished,
+            "sentence_count": len(indexed),
+            "flagged_count": len(merged_flags),
+            "rewritten_count": len(applied_rewrites),
+            "verdicts": verdicts_out,
+            "rewrites": applied_rewrites,
+        }
+
     async def quick_test_write(
         self,
         *,
@@ -2072,6 +2283,21 @@ class QwenBookController:
             )
             used_model = res["model"]
             prose = res["content"].strip()
+            sentence_review_summary = None
+            if self.policy.sentence_review_enabled and client is None and prose:
+                sr = await self.review_and_polish_sentences(
+                    prose,
+                    topic_or_goal=chosen_topic,
+                    model=model,
+                    session_id="quick-test",
+                )
+                prose = sr["prose"]
+                sentence_review_summary = {
+                    "sentence_count": sr["sentence_count"],
+                    "flagged_count": sr["flagged_count"],
+                    "rewritten_count": sr["rewritten_count"],
+                    "rewrites": sr["rewrites"],
+                }
             last_prose = prose
             lint_res = lint_beat_prose(prose, rules=rules, is_final_beat=True, is_narrative=True)
             last_lint = lint_res
