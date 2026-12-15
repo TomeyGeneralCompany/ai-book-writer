@@ -986,8 +986,7 @@ class QwenBookController:
                 "num_thread": self.policy.num_threads,
             },
         }
-        if require_json:
-            payload["format"] = "json"
+        # Omit Ollama GBNF format="json" (stalls qwen3 streaming on CPU); JSON stages use _extract_json_block().
         if self.policy.strip_think_tags:
             payload["think"] = False
 
