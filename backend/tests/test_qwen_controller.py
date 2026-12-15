@@ -514,5 +514,237 @@ class TestWaltControllerLifecycle(unittest.TestCase):
         self.assertNotIn("moon's pull.", res["prose"])
         self.assertIn("He listened to the stones below.", res["prose"])
 
+    def test_clearance_gate_500_and_1000_word_random_topic(self):
+        """Clearance gate must verify both 500w and 1,000w random-topic writes, auto-retry dirty drafts, and log SHA-256 receipts."""
+        from app.qwen_controller import QUICK_TEST_TOPICS
+
+        def make_clean_prose(word_target: int) -> str:
+            base = (
+                "Cold water slaps the hull plates along the Saginaw riverfront before dawn breaks over the steel yard. "
+                "Mechanics inspect each brass gauge with oil-stained gloves while steam drifts upward past the gantry rails. "
+                "Old ledger books stacked beside the dispatch radio preserve decades of freight weights, tug schedules, and repair tallies. "
+                "Every riveted bulkhead carries small chalk marks left by night shift welders who traced cracks under portable lamps. "
+                "When the diesel engines cough awake, low vibration travels through concrete pilings and rattles tin coffee mugs on the bench. "
+            )
+            paras = []
+            words = 0
+            while words < word_target:
+                p = (base * 2).strip()
+                paras.append(p)
+                words += len(p.split())
+            return "\n\n".join(paras)
+
+        # 500w clearance: Attempt 1 fails (short + em dash), Attempt 2 passes + sentence review guards bad rewrite
+        dirty_short = "In today's fast-paced world, rivers matter — a lot."
+        clean_500 = make_clean_prose(540)
+        sr_verdict = json.dumps({"verdicts": [{"id": 1, "verdict": "FIX", "reason": "polish rhythm"}]})
+        # Reject em-dash rewrite on sentence 1 so original clean sentence stays protected
+        sr_bad_rewrite = json.dumps({"rewrites": [{"id": 1, "text": "Cold water slaps — the hull plates."}]})
+
+        res_500 = asyncio.run(
+            self.controller.quick_test_write(
+                topic=None,
+                min_words=500,
+                force_sentence_review=True,
+                client=FakeOllamaClient([
+                    dirty_short,
+                    json.dumps({"verdicts": []}),
+                    clean_500,
+                    sr_verdict,
+                    sr_bad_rewrite,
+                ]),
+            )
+        )
+        self.assertTrue(res_500["ok"])
+        self.assertTrue(res_500["passed"])
+        self.assertEqual(res_500["clearance_status"], "PASSED")
+        self.assertIn(res_500["topic"], QUICK_TEST_TOPICS)
+        self.assertGreaterEqual(res_500["word_count"], 500)
+        self.assertEqual(res_500["attempts"], 2)
+        self.assertNotIn("\u2014", res_500["prose"])
+        self.assertEqual(res_500["sentence_review"]["rewritten_count"], 0)
+
+        # Check persisted clearance status on controller.status()
+        st = self.controller.status()
+        self.assertTrue(st["clearance"]["passed"])
+        self.assertEqual(st["clearance"]["status"], "PASSED")
+
+        # 1,000w clearance on random topic
+        clean_1000 = make_clean_prose(1040)
+        res_1000 = asyncio.run(
+            self.controller.quick_test_write(
+                topic=None,
+                min_words=1000,
+                client=FakeOllamaClient([clean_1000]),
+            )
+        )
+        self.assertTrue(res_1000["ok"])
+        self.assertTrue(res_1000["passed"])
+        self.assertEqual(res_1000["clearance_status"], "PASSED")
+        self.assertIn(res_1000["topic"], QUICK_TEST_TOPICS)
+        self.assertGreaterEqual(res_1000["word_count"], 1000)
+
+        # Rejection receipt when all attempts fail
+        self.controller.policy.max_beat_retries = 1
+        res_fail = asyncio.run(
+            self.controller.quick_test_write(
+                topic="Great Lakes lighthouses",
+                min_words=500,
+                client=FakeOllamaClient(["Too short — rejected."]),
+            )
+        )
+        self.assertFalse(res_fail["passed"])
+        self.assertEqual(res_fail["clearance_status"], "REJECTED")
+        events = self.ledger.list_events(project_id="quick-test", limit=10)
+        self.assertTrue(any(e["event"] == "clearance_rejected" for e in events))
+
+    def test_draft_beat_sentence_review_live_path_and_voice_sample(self):
+        """Regression test for beat['title'] live NameError, per-book voice_sample, and SENTENCE_REVIEW receipt."""
+        proj = self.ledger.create_project(
+            title="Huron Freight",
+            brief="A dockworker tracks missing manifests across Lake Huron.",
+            target_beats=12,
+            min_words=220,
+            target_words=300,
+            voice_sample="Keep sentences blunt, salty, and grounded in Michigan harbor winters.",
+        )
+        pid = proj["id"]
+        self.assertEqual(proj["target_beats"], 12)
+        self.assertEqual(proj["min_words"], 220)
+        self.assertIn("Michigan harbor winters", proj["voice_sample"])
+
+        for gate in ("concept", "outline", "beat_plan"):
+            self.ledger.mark_gate_passed(pid, gate, auto_approve=True)
+        self.ledger.save_beat_plan(
+            pid,
+            [
+                {
+                    "beat_index": 1,
+                    "chapter_number": 1,
+                    "title": "Cold Manifest",
+                    "objective": "Open at the harbor scale house.",
+                    "is_narrative": True,
+                    "is_final": False,
+                },
+                {
+                    "beat_index": 2,
+                    "chapter_number": 1,
+                    "title": "Final Mooring",
+                    "objective": "Close the ledger.",
+                    "is_narrative": True,
+                    "is_final": True,
+                },
+            ],
+        )
+
+        # 240+ word draft with an intentional lexical echo in sentence 1
+        echo_sent = "Frank checked the heavy steel winch beside the rusty winch."
+        filler = (
+            "Wind blew fine snow across the timber pier while deckhands lashed canvas tarps over stacked crates. "
+            "Inside the warm scale house, ink dried slowly on damp paper forms as harbor bells rang out twice. "
+            "Nobody spoke about the missing barge from Alpena, though every foreman watched the northern channel. "
+        ) * 6
+        draft = echo_sent + " " + filler
+        sr_verdict = json.dumps({"verdicts": [{"id": 1, "verdict": "FIX", "reason": "echo on winch"}]})
+        sr_rewrite = json.dumps({"rewrites": [{"id": 1, "text": "Frank checked the heavy steel winch beside the rusted drum."}]})
+
+        fake = FakeOllamaClient([draft, sr_verdict, sr_rewrite])
+        res = asyncio.run(
+            self.controller.draft_beat_with_gates(
+                pid,
+                1,
+                force_sentence_review=True,
+                client=fake,
+            )
+        )
+        self.assertTrue(res["committed"])
+        self.assertGreaterEqual(res["word_count"], 220)
+        self.assertEqual(res["sentence_review"]["rewritten_count"], 1)
+        self.assertIn("rusted drum.", res["beat"]["prose"])
+        self.assertNotIn("rusty winch.", res["beat"]["prose"])
+        # Verify per-book voice sample reached Qwen prompts
+        all_prompts = "\n".join(
+            m["content"] for req in fake.chat_calls for m in (req.get("json") or {}).get("messages", [])
+        )
+        self.assertIn("Michigan harbor winters", all_prompts)
+        # Verify SENTENCE_REVIEW SHA-256 receipt logged
+        events = self.ledger.list_events(project_id=pid, limit=20)
+        self.assertTrue(any(e["stage"] == "sentence_review" and e["event"] == "sentence_review_applied" for e in events))
+
+    def test_short_book_clamps_manual_edit_delete_and_auto_resume(self):
+        """Verify 20-beat / 250-word books stay unclamped, manual beat edit/reset works, delete cleans up, and auto-resume restarts enabled projects."""
+        proj = self.ledger.create_project(
+            title="Little Fox Trail",
+            brief="A short children's chapter book set in northern pine woods.",
+            target_beats=20,
+            min_words=250,
+            target_words=320,
+        )
+        pid = proj["id"]
+        self.assertEqual(proj["target_beats"], 20)
+        self.assertEqual(proj["min_words"], 250)
+        self.assertEqual(proj["target_words"], 320)
+
+        # Update per-book voice sample
+        updated = self.ledger.update_project_voice(pid, "Warm, playful, brisk sentences.")
+        self.assertEqual(updated["voice_sample"], "Warm, playful, brisk sentences.")
+
+        self.ledger.save_beat_plan(
+            pid,
+            [
+                {
+                    "beat_index": 1,
+                    "chapter_number": 1,
+                    "title": "Pine Trail",
+                    "objective": "Meet the fox.",
+                    "is_narrative": True,
+                    "is_final": True,
+                }
+            ],
+        )
+
+        # Manual prose save & reset
+        manual_prose = ("A red fox trotted beneath tall white pines along the creek bank. ") * 25
+        saved_beat = self.ledger.manual_update_beat(pid, 1, prose=manual_prose)
+        self.assertEqual(saved_beat["status"], "committed")
+        self.assertGreaterEqual(saved_beat["word_count"], 250)
+
+        # Edit beat respects 250w floor (not clamped up to 700!)
+        for gate in ("concept", "outline", "beat_plan", "beat_draft"):
+            self.ledger.mark_gate_passed(pid, gate, auto_approve=True)
+        revised_prose = ("A bright red fox followed fresh deer tracks beside the clear creek. ") * 25
+        edit_res = asyncio.run(
+            self.controller.edit_beat_with_gates(pid, 1, client=FakeOllamaClient([revised_prose]))
+        )
+        self.assertTrue(edit_res["committed"])
+        self.assertGreaterEqual(edit_res["word_count"], 250)
+
+        reset_beat = self.ledger.manual_update_beat(pid, 1, prose="", reset_to_pending=True)
+        self.assertEqual(reset_beat["status"], "pending")
+        self.assertEqual(reset_beat["word_count"], 0)
+
+        # Startup crash recovery auto-resume
+        self.ledger.set_autopilot_state(pid, enabled=True, status="drafting_beat_1", error="")
+        enabled_list = self.ledger.list_autopilot_enabled_projects()
+        self.assertEqual([p["id"] for p in enabled_list], [pid])
+
+        async def _verify_resume():
+            resumed = self.controller.resume_enabled_autopilots()
+            self.assertEqual(resumed, [pid])
+            self.controller.stop_autopilot(pid)
+            task = self.controller._autopilot_tasks.get(pid)
+            if task:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+
+        asyncio.run(_verify_resume())
+
+        # Delete project cascades cleanly
+        self.assertTrue(self.ledger.delete_project(pid))
+        self.assertIsNone(self.ledger.get_project(pid))
+
 if __name__ == "__main__":
     unittest.main()

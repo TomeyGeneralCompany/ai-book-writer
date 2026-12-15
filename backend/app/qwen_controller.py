@@ -441,7 +441,7 @@ class ControllerPolicy:
         }
 
     def style_rules(self, *, min_words_override: Optional[int] = None) -> StyleGateRules:
-        mw = max(700, min(1000, int(min_words_override))) if min_words_override else self.min_words
+        mw = max(100, min(1000, int(min_words_override))) if min_words_override else self.min_words
         return StyleGateRules(
             min_words=mw,
             max_words=max(mw + 200, self.max_words),
@@ -580,6 +580,29 @@ def _loaded_model_context(endpoint: str, model: str) -> Optional[int]:
     return None
 
 
+async def _async_loaded_model_context(endpoint: str, model: str) -> Optional[int]:
+    """Non-blocking async /api/ps warm context lookup so FastAPI event loop stays responsive."""
+    try:
+        async with httpx.AsyncClient(timeout=1.5) as probe:
+            resp = await probe.get(f"{endpoint.rstrip('/')}/api/ps")
+            if resp.status_code != 200:
+                return None
+            data = resp.json()
+    except Exception:
+        return None
+    models = data.get("models", []) if isinstance(data, dict) else []
+    wanted = model.strip()
+    for entry in models:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name") or entry.get("model") or "").strip()
+        if name == wanted or (":" not in wanted and name == f"{wanted}:latest"):
+            ctx = entry.get("context_length")
+            if isinstance(ctx, int) and ctx > 0:
+                return ctx
+    return None
+
+
 class QwenBookController:
     """WALT/MAVIS/LOTUS-style stateful controller governing stateless local Qwen workers."""
 
@@ -602,6 +625,7 @@ class QwenBookController:
         self._audit_log: Deque[Dict[str, Any]] = deque(maxlen=250)
         self._autopilot_tasks: Dict[str, asyncio.Task[Any]] = {}
         self._autopilot_stop_flags: Dict[str, bool] = {}
+        self._live_progress: Optional[Dict[str, Any]] = None
 
     # ------------------------------------------------------------------
     # Shared OS-Level Ollama Slot Lock (WALT / MAVIS / LOTUS compatible)
@@ -763,8 +787,15 @@ class QwenBookController:
         running_autopilots = [
             pid for pid, task in self._autopilot_tasks.items() if not task.done()
         ]
+        live_prog = None
+        if self._live_progress:
+            live_prog = dict(self._live_progress)
+            live_prog["elapsed_s"] = round(max(0.0, now - float(live_prog.get("started_at", now))), 1)
+        clearance = self.ledger.get_latest_clearance_receipt()
         return {
             "provider": "local_qwen_ollama",
+            "live_progress": live_prog,
+            "clearance": clearance,
             "architecture": "walt_controller_owned_context",
             "default_model": self.policy.default_model,
             "allowed_models": list(ALLOWED_QWEN_MODELS),
@@ -965,10 +996,11 @@ class QwenBookController:
         max_tokens: int,
         temperature: float,
         require_json: bool,
+        stage_label: str = "",
         client: Optional[httpx.AsyncClient] = None,
     ) -> Tuple[str, int, int]:
-        # Reuse warm-loaded context length when available (WALT anti-reload pattern)
-        warm_ctx = _loaded_model_context(endpoint, model) if client is None else None
+        # Reuse warm-loaded context length when available (WALT anti-reload pattern, non-blocking)
+        warm_ctx = await _async_loaded_model_context(endpoint, model) if client is None else None
         eff_num_ctx = max(self.policy.num_ctx, warm_ctx) if warm_ctx else self.policy.num_ctx
 
         use_stream = client is None
@@ -992,10 +1024,21 @@ class QwenBookController:
 
         owns_client = client is None
         cli = client or httpx.AsyncClient(timeout=self.policy.request_timeout_s)
+        started_at = time.time()
+        self._live_progress = {
+            "stage": stage_label or "qwen_chat",
+            "model": model,
+            "chars": 0,
+            "words_est": 0,
+            "started_at": started_at,
+            "elapsed_s": 0.0,
+            "streaming": use_stream,
+        }
         try:
             async with self._async_ollama_slot(timeout_s=min(120.0, self.policy.request_timeout_s)):
                 if use_stream:
                     parts: List[str] = []
+                    chars_seen = 0
                     p_tok = 0
                     c_tok = 0
                     async with cli.stream("POST", f"{endpoint}/api/chat", json=payload) as resp:
@@ -1007,7 +1050,18 @@ class QwenBookController:
                             chunk = json.loads(line)
                             msg = chunk.get("message") or {}
                             if msg.get("content"):
-                                parts.append(msg["content"])
+                                piece = msg["content"]
+                                parts.append(piece)
+                                chars_seen += len(piece)
+                                self._live_progress = {
+                                    "stage": stage_label or "qwen_chat",
+                                    "model": model,
+                                    "chars": chars_seen,
+                                    "words_est": max(1, chars_seen // 6),
+                                    "started_at": started_at,
+                                    "elapsed_s": round(max(0.0, time.time() - started_at), 1),
+                                    "streaming": True,
+                                }
                             if chunk.get("done"):
                                 p_tok = int(chunk.get("prompt_eval_count") or 0)
                                 c_tok = int(chunk.get("eval_count") or 0)
@@ -1029,6 +1083,7 @@ class QwenBookController:
                 raise
             raise QwenBackendError(f"Local Ollama call failed ({endpoint}, model={model}): {exc}") from exc
         finally:
+            self._live_progress = None
             if owns_client:
                 await cli.aclose()
 
@@ -1072,6 +1127,7 @@ class QwenBookController:
                     max_tokens=eff_max_tokens,
                     temperature=eff_temp,
                     require_json=spec.require_json,
+                    stage_label=stage.value,
                     client=client,
                 )
             finally:
@@ -1467,6 +1523,7 @@ class QwenBookController:
         beat_index: int,
         *,
         model: Optional[str] = None,
+        force_sentence_review: bool = False,
         client: Optional[httpx.AsyncClient] = None,
     ) -> Dict[str, Any]:
         proj = self.ledger.get_project(project_id)
@@ -1476,9 +1533,10 @@ class QwenBookController:
         if not beat:
             raise ControllerPolicyError(f"Beat #{beat_index} not found in project.", code="BEAT_NOT_FOUND")
 
-        min_words = max(700, min(1000, int(proj.get("min_words") or self.policy.min_words)))
-        target_words = max(min_words, min(1000, int(proj.get("target_words") or self.policy.target_words)))
+        min_words = max(100, min(1000, int(proj.get("min_words") or self.policy.min_words)))
+        target_words = max(min_words, min(1200, int(proj.get("target_words") or self.policy.target_words)))
         anchor_words_goal = int(proj.get("prose_anchor_words") or self.policy.prose_anchor_words)
+        effective_voice = (str(proj.get("voice_sample") or "").strip() or self.policy.voice_sample).strip()
         rules = self.policy.style_rules(min_words_override=min_words)
 
         locked_ledger_text = self.ledger.render_locked_ledger_prompt(project_id)
@@ -1518,6 +1576,10 @@ class QwenBookController:
                 "LOCKED ROLLING STATE LEDGER (IMMUTABLE CANON — DO NOT CONTRADICT):",
                 locked_ledger_text,
             ]
+            if effective_voice:
+                prompt_parts.append(
+                    f"TARGET HUMAN VOICE SAMPLE (match this natural cadence, not textbook prose):\n{effective_voice[:1500]}"
+                )
             if prose_anchor:
                 prompt_parts.append(
                     f"VERBATIM PRECEDING PROSE ANCHOR (last {anchor_wc} words of actual manuscript — match cadence & continue seamlessly):"
@@ -1576,20 +1638,23 @@ class QwenBookController:
             )
 
             sentence_review_summary = None
-            if self.policy.sentence_review_enabled and client is None and candidate_prose:
+            if self.policy.sentence_review_enabled and (client is None or force_sentence_review) and candidate_prose:
                 sr = await self.review_and_polish_sentences(
                     candidate_prose,
-                    topic_or_goal=f"Beat #{beat_index}: {beat_title}",
+                    topic_or_goal=f"Beat #{beat_index}: {beat['title']}",
+                    voice_sample=effective_voice,
                     model=model,
                     session_id=project_id,
                     passed_gates=proj["passed_gates"],
                     approved_gates=proj["approved_gates"],
+                    client=client,
                 )
                 candidate_prose = sr["prose"]
                 sentence_review_summary = {
                     "sentence_count": sr["sentence_count"],
                     "flagged_count": sr["flagged_count"],
                     "rewritten_count": sr["rewritten_count"],
+                    "rewrites": sr["rewrites"],
                 }
                 self.ledger.stage_pending_beat(project_id, beat_index, pending_prose=candidate_prose, attempts=attempt)
 
@@ -1797,7 +1862,7 @@ class QwenBookController:
         if not beat or not beat.get("prose"):
             raise ControllerPolicyError(f"Beat #{beat_index} has no committed prose to edit.", code="BEAT_EMPTY")
 
-        min_words = max(700, min(1000, int(proj.get("min_words") or self.policy.min_words)))
+        min_words = max(100, min(1000, int(proj.get("min_words") or self.policy.min_words)))
         rules = self.policy.style_rules(min_words_override=min_words)
         locked_ledger = self.ledger.render_locked_ledger_prompt(project_id)
         prompt = (
@@ -1970,75 +2035,73 @@ class QwenBookController:
         self.ledger.set_autopilot_state(project_id, enabled=False, status="stopped", error="")
         return self.autopilot_status(project_id)
 
+    def resume_enabled_autopilots(self) -> List[str]:
+        """Restart any book project left with autopilot_enabled=1 after a crash or reboot."""
+        if self._paused:
+            return []
+        resumed: List[str] = []
+        for proj in self.ledger.list_autopilot_enabled_projects():
+            pid = proj["id"]
+            try:
+                self.start_autopilot(pid)
+                resumed.append(pid)
+                self.ledger.record_event(
+                    task_id=f"autopilot:{pid}",
+                    project_id=pid,
+                    stage="AUTOPILOT",
+                    event="controller_auto_resume",
+                    detail="Auto-resumed autopilot on startup from SQLite WAL checkpoint.",
+                )
+            except Exception:
+                continue
+        return resumed
+
     async def _autopilot_loop(self, project_id: str, *, model: Optional[str] = None) -> None:
         """Crash-safe unattended runner stepping through READ -> CONCEPT -> OUTLINE -> BEAT_PLAN -> BEATS -> CONTINUITY."""
         consecutive_failures = 0
+        transient_retries = 0
         try:
             while not self._autopilot_stop_flags.get(project_id, False) and not self._paused:
                 proj = self.ledger.get_project(project_id)
                 if not proj:
                     return
-
-                # 1. Finish chunked READ if source_text exists
-                if proj.get("source_bytes", 0) > 0 and int(proj.get("read_cursor") or 0) < proj["source_bytes"]:
-                    self.ledger.set_autopilot_state(project_id, enabled=True, status="reading_source")
-                    await self.read_source_chunks(project_id, max_chunks=4, model=model)
-                    continue
-
-                passed = set(proj.get("passed_gates") or [])
-
-                # 2. Concept gate
-                if BookStage.CONCEPT.value not in passed:
-                    self.ledger.set_autopilot_state(project_id, enabled=True, status="running_concept")
-                    await self.run_concept_gate(project_id, model=model)
-                    continue
-
-                # 3. Outline gate
-                if BookStage.OUTLINE.value not in passed:
-                    self.ledger.set_autopilot_state(project_id, enabled=True, status="running_outline")
-                    await self.run_outline_gate(project_id, model=model)
-                    continue
-
-                # 4. Beat plan gate (150-250 beats)
-                if BookStage.BEAT_PLAN.value not in passed or proj.get("beats_total", 0) == 0:
-                    self.ledger.set_autopilot_state(project_id, enabled=True, status="planning_beats")
-                    await self.generate_beat_plan(project_id, model=model)
-                    continue
-
-                # 5. Draft next uncommitted beat
-                nxt = self.ledger.next_pending_beat(project_id)
-                if not nxt:
-                    self.ledger.set_autopilot_state(project_id, enabled=False, status="completed", error="")
+                try:
+                    did_step = await self._autopilot_step(project_id, proj, model=model)
+                except QwenBackendError as exc:
+                    transient_retries += 1
+                    if transient_retries <= 3:
+                        backoff = 5 * transient_retries
+                        self.ledger.set_autopilot_state(
+                            project_id,
+                            enabled=True,
+                            status=f"retrying_ollama_{transient_retries}_of_3",
+                            error=f"Transient Ollama error (retrying in {backoff}s): {exc}",
+                        )
+                        await asyncio.sleep(backoff)
+                        continue
+                    self.ledger.set_autopilot_state(
+                        project_id,
+                        enabled=False,
+                        status="paused_ollama_unavailable",
+                        error=f"Ollama unavailable after 3 retries: {exc}",
+                    )
                     return
 
-                bidx = nxt["beat_index"]
-                self.ledger.set_autopilot_state(project_id, enabled=True, status=f"drafting_beat_{bidx}")
-                res = await self.draft_beat_with_gates(project_id, bidx, model=model)
-
-                if res.get("committed"):
-                    consecutive_failures = 0
-                    every_n = self.policy.continuity_every_n_beats
-                    if every_n > 0 and bidx % every_n == 0:
-                        self.ledger.set_autopilot_state(project_id, enabled=True, status=f"continuity_audit_beat_{bidx}")
-                        audit = await self.run_continuity_audit(project_id, last_n_beats=every_n, model=model)
-                        if not audit.get("passed", True):
-                            self.ledger.set_autopilot_state(
-                                project_id,
-                                enabled=False,
-                                status="paused_continuity_conflict",
-                                error=f"Continuity conflict detected at beat #{bidx}; inspect ledger before resuming.",
-                            )
-                            return
-                else:
+                transient_retries = 0
+                if did_step == "done":
+                    return
+                if did_step == "beat_failed":
                     consecutive_failures += 1
                     if consecutive_failures >= self.policy.max_consecutive_failures:
                         self.ledger.set_autopilot_state(
                             project_id,
                             enabled=False,
                             status="paused_circuit_breaker",
-                            error=f"Circuit breaker tripped after {consecutive_failures} consecutive beat gate failures (last: beat #{bidx}).",
+                            error=f"Circuit breaker tripped after {consecutive_failures} consecutive beat gate failures.",
                         )
                         return
+                elif did_step == "beat_committed":
+                    consecutive_failures = 0
 
                 if self.policy.beat_cooldown_s > 0:
                     await asyncio.sleep(self.policy.beat_cooldown_s)
@@ -2058,6 +2121,67 @@ class QwenBookController:
                 status="error",
                 error=str(exc),
             )
+
+    async def _autopilot_step(
+        self,
+        project_id: str,
+        proj: Dict[str, Any],
+        *,
+        model: Optional[str] = None,
+    ) -> str:
+        """Execute one autopilot step; returns 'continue', 'beat_committed', 'beat_failed', or 'done'."""
+
+        # 1. Finish chunked READ if source_text exists
+        if proj.get("source_bytes", 0) > 0 and int(proj.get("read_cursor") or 0) < proj["source_bytes"]:
+            self.ledger.set_autopilot_state(project_id, enabled=True, status="reading_source")
+            await self.read_source_chunks(project_id, max_chunks=4, model=model)
+            return "continue"
+
+        passed = set(proj.get("passed_gates") or [])
+
+        # 2. Concept gate
+        if BookStage.CONCEPT.value not in passed:
+            self.ledger.set_autopilot_state(project_id, enabled=True, status="running_concept")
+            await self.run_concept_gate(project_id, model=model)
+            return "continue"
+
+        # 3. Outline gate
+        if BookStage.OUTLINE.value not in passed:
+            self.ledger.set_autopilot_state(project_id, enabled=True, status="running_outline")
+            await self.run_outline_gate(project_id, model=model)
+            return "continue"
+
+        # 4. Beat plan gate (8-300 beats)
+        if BookStage.BEAT_PLAN.value not in passed or proj.get("beats_total", 0) == 0:
+            self.ledger.set_autopilot_state(project_id, enabled=True, status="planning_beats")
+            await self.generate_beat_plan(project_id, model=model)
+            return "continue"
+
+        # 5. Draft next uncommitted beat
+        nxt = self.ledger.next_pending_beat(project_id)
+        if not nxt:
+            self.ledger.set_autopilot_state(project_id, enabled=False, status="completed", error="")
+            return "done"
+
+        bidx = nxt["beat_index"]
+        self.ledger.set_autopilot_state(project_id, enabled=True, status=f"drafting_beat_{bidx}")
+        res = await self.draft_beat_with_gates(project_id, bidx, model=model)
+
+        if res.get("committed"):
+            every_n = self.policy.continuity_every_n_beats
+            if every_n > 0 and bidx % every_n == 0:
+                self.ledger.set_autopilot_state(project_id, enabled=True, status=f"continuity_audit_beat_{bidx}")
+                audit = await self.run_continuity_audit(project_id, last_n_beats=every_n, model=model)
+                if not audit.get("passed", True):
+                    self.ledger.set_autopilot_state(
+                        project_id,
+                        enabled=False,
+                        status="paused_continuity_conflict",
+                        error=f"Continuity conflict detected at beat #{bidx}; inspect ledger before resuming.",
+                    )
+                    return "done"
+            return "beat_committed"
+        return "beat_failed"
 
     # ------------------------------------------------------------------
     # Standalone 500-Word Random-Topic Smoke Test
@@ -2202,6 +2326,7 @@ class QwenBookController:
         )
 
         applied_rewrites: List[Dict[str, Any]] = []
+        rejected_rewrites: List[Dict[str, Any]] = []
         by_id = {sid: (pi, si, sent) for sid, pi, si, sent in indexed}
         try:
             parsed_rw = _extract_json_block(rewrite_res["content"])
@@ -2218,6 +2343,16 @@ class QwenBookController:
                 new_text = strip_reasoning_tags(str(item.get("text") or "")).strip()
                 if not new_text or len(new_text) < 4:
                     continue
+                # Guard rewritten sentence against em dashes and lexical echoes before accepting
+                if "\u2014" in new_text or "--" in new_text:
+                    rejected_rewrites.append({"id": sid, "candidate": new_text, "reason": "em_dash_in_rewrite"})
+                    continue
+                rw_echoes = find_sentence_lexical_echoes(new_text)
+                if rw_echoes:
+                    rejected_rewrites.append(
+                        {"id": sid, "candidate": new_text, "reason": f"lexical_echo_in_rewrite ({', '.join(rw_echoes)})"}
+                    )
+                    continue
                 pi, si, old_sent = by_id[sid]
                 paragraphs[pi][si] = new_text
                 applied_rewrites.append({"id": sid, "old": old_sent, "new": new_text, "reason": merged_flags[sid]})
@@ -2225,11 +2360,25 @@ class QwenBookController:
             pass
 
         polished = reconstruct_paragraphs(paragraphs) if applied_rewrites else prose
+        self.ledger.record_event(
+            task_id=f"sentence_review:{session_id}",
+            project_id=session_id,
+            stage=BookStage.SENTENCE_REVIEW.value,
+            event="sentence_review_applied" if applied_rewrites else "sentence_review_checked",
+            input_text=prose,
+            output_text=polished,
+            detail=(
+                f"Sentence review on '{topic_or_goal or 'prose'}': "
+                f"{len(indexed)} sentences, {len(merged_flags)} flagged, "
+                f"{len(applied_rewrites)} rewritten, {len(rejected_rewrites)} rejected."
+            ),
+        )
         return {
             "prose": polished,
             "sentence_count": len(indexed),
             "flagged_count": len(merged_flags),
             "rewritten_count": len(applied_rewrites),
+            "rejected_rewrites": rejected_rewrites,
             "verdicts": verdicts_out,
             "rewrites": applied_rewrites,
         }
@@ -2240,15 +2389,16 @@ class QwenBookController:
         topic: Optional[str] = None,
         min_words: int = 500,
         model: Optional[str] = None,
+        force_sentence_review: bool = False,
         client: Optional[httpx.AsyncClient] = None,
     ) -> Dict[str, Any]:
-        """Standalone ~500-word topic smoke test gated by the local Qwen controller & Anti-LLM Style Gate."""
+        """500-1,000 word random-topic clearance gate test governed by the Qwen controller & Anti-LLM Style Gate."""
         chosen_topic = (topic or "").strip() or random.choice(QUICK_TEST_TOPICS)
         floor = max(200, min(1200, int(min_words or 500)))
         target_upper = floor + 150
         rules = StyleGateRules(
             min_words=floor,
-            max_words=floor + 400,
+            max_words=floor + 450,
             ban_em_dashes=self.policy.ban_em_dashes,
             ban_discipline_signposting=self.policy.ban_discipline_signposting,
             ban_filler_openers=self.policy.ban_filler_openers,
@@ -2262,7 +2412,9 @@ class QwenBookController:
         history: List[Dict[str, Any]] = []
         last_prose = ""
         last_lint = None
+        last_sr = None
         used_model = model or self.policy.default_model
+        voice_anchor = self.policy.voice_sample.strip()
 
         for attempt in range(1, max_retries + 1):
             prompt = (
@@ -2272,6 +2424,8 @@ class QwenBookController:
                 "HARD RULES: Zero em dashes (no — or --), zero bullet or numbered lists, "
                 "zero discipline signposting, zero AI filler openers, zero meta-preamble or <think> tags.\n"
             )
+            if voice_anchor:
+                prompt += f"\nTARGET HUMAN VOICE SAMPLE (match this natural cadence):\n{voice_anchor[:1500]}\n"
             if repair_block:
                 prompt += f"\n{repair_block}\n"
             prompt += "\nBegin the essay directly:"
@@ -2281,18 +2435,20 @@ class QwenBookController:
                 prompt=prompt,
                 model=model,
                 session_id="quick-test",
-                max_tokens=max(1200, int(target_upper * 2.2)),
+                max_tokens=max(1400, int(target_upper * 2.2)),
                 client=client,
             )
             used_model = res["model"]
             prose = res["content"].strip()
             sentence_review_summary = None
-            if self.policy.sentence_review_enabled and client is None and prose:
+            if self.policy.sentence_review_enabled and (client is None or force_sentence_review) and prose:
                 sr = await self.review_and_polish_sentences(
                     prose,
                     topic_or_goal=chosen_topic,
+                    voice_sample=voice_anchor,
                     model=model,
                     session_id="quick-test",
+                    client=client,
                 )
                 prose = sr["prose"]
                 sentence_review_summary = {
@@ -2302,6 +2458,7 @@ class QwenBookController:
                     "rewrites": sr["rewrites"],
                 }
             last_prose = prose
+            last_sr = sentence_review_summary
             lint_res = lint_beat_prose(prose, rules=rules, is_final_beat=True, is_narrative=True)
             last_lint = lint_res
             history.append(
@@ -2320,11 +2477,12 @@ class QwenBookController:
                     event="final_accepted",
                     input_text=chosen_topic,
                     output_text=prose,
-                    detail=f"Quick smoke test passed ({lint_res.word_count}w) on attempt {attempt}.",
+                    detail=f"Clearance gate PASSED ({lint_res.word_count}w >= {floor}w floor) on attempt {attempt} [{used_model}].",
                 )
                 return {
                     "ok": True,
                     "passed": True,
+                    "clearance_status": "PASSED",
                     "topic": chosen_topic,
                     "model": used_model,
                     "min_words": floor,
@@ -2332,14 +2490,26 @@ class QwenBookController:
                     "attempts": attempt,
                     "prose": prose,
                     "lint_report": lint_res.to_dict(),
+                    "sentence_review": sentence_review_summary,
                     "attempt_history": history,
                 }
             repair_block = lint_res.repair_instructions
 
         failed_report = last_lint.to_dict() if last_lint else {"passed": False, "violations": []}
+        fail_codes = ", ".join(v["code"] for v in failed_report.get("violations", []))
+        self.ledger.record_event(
+            task_id="quick-test",
+            project_id="quick-test",
+            stage="QUICK_TEST",
+            event="clearance_rejected",
+            input_text=chosen_topic,
+            output_text=last_prose,
+            detail=f"Clearance gate REJECTED ({int(failed_report.get('word_count', 0))}w / {floor}w floor) after {max_retries} attempt(s): {fail_codes}",
+        )
         return {
             "ok": False,
             "passed": False,
+            "clearance_status": "REJECTED",
             "topic": chosen_topic,
             "model": used_model,
             "min_words": floor,
@@ -2347,10 +2517,10 @@ class QwenBookController:
             "attempts": max_retries,
             "prose": last_prose,
             "lint_report": failed_report,
+            "sentence_review": last_sr,
             "attempt_history": history,
             "error": (
-                f"Quick test rejected by Anti-LLM Style Gate after {max_retries} attempt(s): "
-                + ", ".join(v["code"] for v in failed_report.get("violations", []))
+                f"Clearance test rejected by Anti-LLM Style Gate after {max_retries} attempt(s): {fail_codes}"
             ),
         }
 

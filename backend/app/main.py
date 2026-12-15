@@ -1,22 +1,37 @@
-"""Qwen Book Studio — Standalone Pure-Local FastAPI Application (Zero Cloud/SaaS Bloat)."""
+"""Qwen Book Studio — Tomey General Company, LLC Standalone Local FastAPI App."""
 
 from __future__ import annotations
 
-from fastapi import FastAPI, Request, status
-from fastapi.responses import JSONResponse, RedirectResponse
+from contextlib import asynccontextmanager
+from pathlib import Path
 
-from .qwen_controller import ControllerPolicyError, QwenBackendError
+from fastapi import FastAPI, Request, status
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+
+from .qwen_controller import ControllerPolicyError, QwenBackendError, qwen_controller
 from .routers import books, controller, studio_ui
 
+BRAND_DIR = Path(__file__).resolve().parent / "brand"
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # Crash/reboot recovery: automatically resume any book with autopilot_enabled=1
+    qwen_controller.resume_enabled_autopilots()
+    yield
+    for pid in list(qwen_controller._autopilot_tasks.keys()):
+        qwen_controller._autopilot_stop_flags[pid] = True
+
+
 app = FastAPI(
-    title="Qwen Book Studio",
+    title="Tomey General Company — Qwen Book Studio",
     description=(
-        "100% local Qwen book writing studio built on a WALT/MAVIS/LOTUS-style controller: "
-        "SQLite WAL state & receipts, chunked READ stage, sequential stage gates, 150-250 beat chunking "
-        "with word floors, Rolling State Ledger + ~1,500-word verbatim Prose Anchor, "
-        "Deterministic Anti-LLM Style Gate, and unattended crash-safe autopilot."
+        "100% local Qwen book writing studio built on Tomey General Company's WALT/MAVIS/LOTUS "
+        "controller-owned context architecture with SQLite WAL checkpoints, SHA-256 receipts, "
+        "chunked READ stage, sequential stage gates, sentence-by-sentence review, and overnight autopilot."
     ),
-    version="1.0.0",
+    version="1.1.0",
+    lifespan=lifespan,
 )
 
 
@@ -47,9 +62,20 @@ async def handle_qwen_backend_error(_request: Request, exc: QwenBackendError) ->
     )
 
 
+@app.get("/brand/{asset_name}", include_in_schema=False)
+async def serve_brand_asset(asset_name: str):
+    allowed = {"logo.png", "seal.png"}
+    if asset_name not in allowed:
+        return JSONResponse(status_code=404, content={"detail": "Not found"})
+    path = BRAND_DIR / asset_name
+    if not path.exists():
+        return JSONResponse(status_code=404, content={"detail": "Brand asset missing"})
+    return FileResponse(path, media_type="image/png")
+
+
 @app.get("/healthz", tags=["health"])
 async def health_check():
-    return {"status": "healthy", "provider": "local_qwen_ollama"}
+    return {"status": "healthy", "provider": "local_qwen_ollama", "brand": "Tomey General Company, LLC"}
 
 
 @app.get("/", include_in_schema=False)

@@ -20,11 +20,12 @@ class CreateBookRequest(BaseModel):
     title: str = Field(..., min_length=1, max_length=200)
     brief: str = Field(..., min_length=10, max_length=16000)
     style_guide: str = Field(default="", max_length=6000)
+    voice_sample: str = Field(default="", max_length=3000)
     genre: str = Field(default="", max_length=80)
     source_text: str = Field(default="", max_length=2_000_000)
     target_beats: Optional[int] = Field(default=None, ge=8, le=300)
     min_words: Optional[int] = Field(default=None, ge=100, le=1000)
-    target_words: Optional[int] = Field(default=None, ge=700, le=1000)
+    target_words: Optional[int] = Field(default=None, ge=100, le=1200)
     prose_anchor_words: Optional[int] = Field(default=None, ge=500, le=3000)
 
 
@@ -32,6 +33,15 @@ class UpdateSourceRequest(BaseModel):
     source_text: Optional[str] = Field(default=None, max_length=2_000_000)
     brief: Optional[str] = Field(default=None, max_length=16000)
     style_guide: Optional[str] = Field(default=None, max_length=6000)
+
+
+class UpdateVoiceRequest(BaseModel):
+    voice_sample: str = Field(default="", max_length=3000)
+
+
+class ManualBeatUpdateRequest(BaseModel):
+    prose: Optional[str] = Field(default=None, max_length=30000)
+    reset_to_pending: bool = False
 
 
 class StageRunRequest(BaseModel):
@@ -83,6 +93,7 @@ async def create_book(req: CreateBookRequest) -> Dict[str, Any]:
         title=req.title,
         brief=req.brief,
         style_guide=req.style_guide,
+        voice_sample=req.voice_sample,
         genre=req.genre,
         source_text=req.source_text,
         target_beats=req.target_beats or cfg["target_beats"],
@@ -127,6 +138,39 @@ async def get_book(project_id: str) -> Dict[str, Any]:
         "prose_anchor_word_count": count_words(anchor_preview),
         "autopilot": qwen_controller.autopilot_status(project_id),
     }
+
+
+
+@router.delete("/{project_id}")
+async def delete_book(project_id: str) -> Dict[str, Any]:
+    qwen_controller.stop_autopilot(project_id)
+    deleted = book_ledger.delete_project(project_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Book project not found")
+    return {"ok": True, "deleted": True}
+
+
+@router.post("/{project_id}/voice")
+async def update_book_voice(project_id: str, req: UpdateVoiceRequest) -> Dict[str, Any]:
+    try:
+        proj = book_ledger.update_project_voice(project_id, req.voice_sample)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Book project not found")
+    return {"ok": True, "project": proj}
+
+
+@router.put("/{project_id}/beats/{beat_index}")
+async def manual_update_beat(project_id: str, beat_index: int, req: ManualBeatUpdateRequest) -> Dict[str, Any]:
+    try:
+        beat = book_ledger.manual_update_beat(
+            project_id,
+            beat_index,
+            prose=req.prose,
+            reset_to_pending=req.reset_to_pending,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return {"ok": True, "beat": beat}
 
 
 @router.post("/{project_id}/source")

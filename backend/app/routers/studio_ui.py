@@ -1,4 +1,4 @@
-"""Built-in Zero-CLI Qwen Book Studio Web UI (Served Directly at /studio)."""
+"""Tomey General Company, LLC — Qwen Book Studio Web UI (WALT / MAVIS / LOTUS visual standard)."""
 
 from __future__ import annotations
 
@@ -7,658 +7,1659 @@ from fastapi.responses import HTMLResponse
 
 router = APIRouter()
 
-STUDIO_HTML = """<!doctype html>
+STUDIO_HTML = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Qwen Book Studio — WALT Controller Architecture</title>
-<style>
-  :root {
-    --bg: #081214;
-    --panel: #0e1d21;
-    --panel2: #12262c;
-    --border: #1e3b42;
-    --teal: #2dd4bf;
-    --teal-dark: #14b8a6;
-    --text: #e6f4f1;
-    --muted: #8cb2ad;
-    --danger: #f87171;
-    --ok: #34d399;
-    --warn: #fbbf24;
-  }
-  * { box-sizing: border-box; }
-  body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, sans-serif; background: var(--bg); color: var(--text); }
-  header {
-    display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
-    padding: 14px 20px; background: var(--panel); border-bottom: 1px solid var(--border);
-    position: sticky; top: 0; z-index: 20;
-  }
-  h1 { margin: 0; font-size: 18px; color: var(--teal); letter-spacing: 0.3px; }
-  h2 { margin: 0 0 10px 0; font-size: 14px; color: var(--teal); text-transform: uppercase; letter-spacing: 0.6px; }
-  main { display: grid; grid-template-columns: 370px 1fr; gap: 16px; padding: 16px; max-width: 1580px; margin: 0 auto; }
-  @media (max-width: 980px) { main { grid-template-columns: 1fr; } }
-  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px; margin-bottom: 14px; }
-  label { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 4px; }
-  input, select, textarea {
-    width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border);
-    border-radius: 6px; padding: 7px 9px; font-size: 13px; font-family: inherit;
-  }
-  textarea { min-height: 68px; resize: vertical; }
-  button {
-    background: var(--teal-dark); color: #041312; border: none; border-radius: 6px;
-    padding: 7px 12px; font-weight: 600; font-size: 12.5px; cursor: pointer;
-  }
-  button:hover { background: var(--teal); }
-  button.secondary { background: var(--panel2); color: var(--text); border: 1px solid var(--border); }
-  button.danger { background: #7f1d1d; color: #fecaca; border: 1px solid #ef4444; }
-  button.ok { background: #065f46; color: #d1fae5; border: 1px solid #10b981; }
-  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  .check { display: flex; align-items: center; gap: 8px; font-size: 12.5px; margin: 5px 0; cursor: pointer; }
-  .check input { width: auto; }
-  .badge { display: inline-block; padding: 3px 8px; border-radius: 5px; font-size: 11px; font-family: monospace; background: var(--panel2); border: 1px solid var(--border); }
-  .badge.ok { border-color: var(--ok); color: var(--ok); }
-  .badge.warn { border-color: var(--warn); color: var(--warn); }
-  .badge.err { border-color: var(--danger); color: var(--danger); }
-  .log { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 10px; font-family: ui-monospace, monospace; font-size: 12px; overflow: auto; white-space: pre-wrap; }
-  .prose-box { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 14px; font-family: Georgia, serif; font-size: 14px; line-height: 1.7; max-height: 320px; overflow: auto; white-space: pre-wrap; }
-  table { width: 100%; border-collapse: collapse; font-size: 12px; }
-  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
-  th { color: var(--muted); font-weight: 600; }
-  .gate-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 10px 0; }
-  .gate-box { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
-  .gate-box.passed { border-color: var(--ok); }
-  .small { font-size: 11.5px; color: var(--muted); }
-</style>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tomey General Company — Qwen Book Studio</title>
+  <style>
+    :root {
+      --bg: #000000;
+      --crimson: #c9031e;
+      --crimson-dark: #a20218;
+      --teal: #00beb6;
+      --teal-hover: #009f99;
+      --teal-active: #00948e;
+      --teal-sub: #009e9a;
+      --teal-input: #008f8b;
+      --teal-btn: #00a9a2;
+      --teal-console: #00736f;
+      --border-aqua: #00c4bf;
+      --white: #ffffff;
+      --muted: rgba(255, 255, 255, 0.84);
+      --line: rgba(255, 255, 255, 0.65);
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--white);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .shell {
+      display: grid;
+      grid-template-columns: 233px minmax(0, 1fr);
+      gap: 22px;
+      max-width: 1462px;
+      margin: 0 auto;
+      padding: 18px 20px 44px;
+      min-height: 100vh;
+    }
+
+    /* Sidebar (WALT / MAVIS exact geometry) */
+    .sidebar {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .brand-card {
+      background: var(--crimson);
+      border: 3px solid var(--border-aqua);
+      border-radius: 15px;
+      height: 145px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 12px;
+      overflow: hidden;
+    }
+    .brand-card img {
+      max-width: 100%;
+      max-height: 118px;
+      object-fit: contain;
+      display: block;
+    }
+
+    .nav-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .nav-btn {
+      width: 100%;
+      text-align: left;
+      background: var(--teal);
+      color: var(--white);
+      border: none;
+      border-radius: 13px;
+      font-size: 18px;
+      font-weight: 700;
+      padding: 16px 19px;
+      cursor: pointer;
+      transition: background 0.14s ease, box-shadow 0.14s ease;
+      letter-spacing: 0.2px;
+    }
+    .nav-btn:hover { background: var(--teal-hover); }
+    .nav-btn.active {
+      background: var(--teal-active);
+      box-shadow: 0 0 0 2px #ffffff inset;
+    }
+
+    .status-card {
+      background: var(--teal);
+      border-radius: 13px;
+      padding: 16px;
+      margin-top: 4px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .status-title {
+      font-size: 16px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      letter-spacing: 0.3px;
+    }
+    .dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      display: inline-block;
+      background: #9cff57;
+      box-shadow: 0 0 8px rgba(156, 255, 87, 0.9);
+      flex-shrink: 0;
+    }
+    .dot.paused {
+      background: #ff4757;
+      box-shadow: 0 0 8px rgba(255, 71, 87, 0.9);
+    }
+    .dot.busy {
+      background: #ffe066;
+      box-shadow: 0 0 8px rgba(255, 224, 102, 0.9);
+    }
+
+    .status-kv {
+      font-size: 12.5px;
+      line-height: 1.45;
+      color: var(--white);
+      background: var(--teal-sub);
+      border-radius: 8px;
+      padding: 10px;
+      word-break: break-word;
+    }
+    .status-kv strong { font-weight: 800; }
+
+    .clearance-pill {
+      display: block;
+      text-align: center;
+      padding: 8px 10px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: 0.6px;
+      text-transform: uppercase;
+      border: 1.5px solid #ffffff;
+    }
+    .clearance-pill.passed { background: #007d59; color: #ffffff; }
+    .clearance-pill.pending { background: var(--teal-input); color: #ffffff; }
+    .clearance-pill.rejected { background: var(--crimson); color: #ffffff; }
+
+    /* Main Column */
+    .workspace {
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      min-width: 0;
+    }
+
+    .hero-header {
+      min-height: 145px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 18px;
+      padding: 4px 6px;
+    }
+    .hero-left {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      min-width: 0;
+    }
+    .separator {
+      height: 100px;
+      border-left: 3px solid #ffffff;
+      flex-shrink: 0;
+    }
+    .hero-titles {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+    .hero-titles strong {
+      font-size: 64px;
+      font-weight: 800;
+      line-height: 0.96;
+      letter-spacing: 1px;
+      text-transform: uppercase;
+      color: #ffffff;
+    }
+    .hero-titles span {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--muted);
+      letter-spacing: 0.4px;
+    }
+    .seal-box {
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .seal-box img {
+      width: 96px;
+      height: 96px;
+      object-fit: contain;
+      display: block;
+    }
+
+    /* Live Streaming Banner */
+    .live-banner {
+      display: none;
+      background: var(--crimson);
+      border: 2px solid #ffffff;
+      border-radius: 10px;
+      padding: 12px 18px;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      font-size: 14px;
+      font-weight: 700;
+    }
+    .live-banner.visible { display: flex; }
+
+    /* Toast / Notice */
+    .toast {
+      display: none;
+      background: var(--teal-console);
+      border: 2px solid #ffffff;
+      border-radius: 10px;
+      padding: 12px 16px;
+      font-size: 14px;
+      font-weight: 700;
+    }
+    .toast.visible { display: block; }
+    .toast.err { background: var(--crimson); }
+
+    /* Panels & Subcards (WALT / MAVIS exact palette) */
+    .tab-pane { display: none; flex-direction: column; gap: 18px; }
+    .tab-pane.active { display: flex; }
+
+    .panel {
+      background: var(--teal);
+      border-radius: 10px;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      border-bottom: 1.5px solid rgba(255, 255, 255, 0.45);
+      padding-bottom: 10px;
+    }
+    .panel-head h2 {
+      margin: 0;
+      font-size: 21px;
+      font-weight: 800;
+      letter-spacing: 0.4px;
+      text-transform: uppercase;
+    }
+    .panel-sub {
+      font-size: 13px;
+      color: var(--muted);
+      margin: 0;
+    }
+
+    .subcard {
+      background: var(--teal-sub);
+      border-radius: 10px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .subcard h3 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+    }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+    label.field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 12.5px;
+      font-weight: 700;
+      letter-spacing: 0.3px;
+      text-transform: uppercase;
+    }
+    input[type="text"],
+    input[type="number"],
+    input[type="url"],
+    select,
+    textarea {
+      width: 100%;
+      background: var(--teal-input);
+      border: 1px solid rgba(255, 255, 255, 0.65);
+      border-radius: 7px;
+      color: #ffffff;
+      padding: 9px 11px;
+      font-size: 14px;
+      font-family: inherit;
+      outline: none;
+    }
+    input::placeholder, textarea::placeholder { color: rgba(255, 255, 255, 0.65); }
+    input:focus, select:focus, textarea:focus {
+      border-color: #ffffff;
+      box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.3);
+    }
+    textarea { min-height: 92px; resize: vertical; line-height: 1.45; }
+
+    label.check {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13.5px;
+      font-weight: 700;
+      cursor: pointer;
+      background: var(--teal-input);
+      border: 1px solid rgba(255, 255, 255, 0.45);
+      border-radius: 7px;
+      padding: 8px 11px;
+    }
+    label.check input[type="checkbox"] {
+      width: 16px;
+      height: 16px;
+      accent-color: #ffffff;
+      cursor: pointer;
+    }
+
+    .btn {
+      background: var(--teal-btn);
+      color: #ffffff;
+      border: 1.5px solid rgba(255, 255, 255, 0.85);
+      border-radius: 8px;
+      padding: 9px 15px;
+      font-size: 13.5px;
+      font-weight: 800;
+      letter-spacing: 0.3px;
+      cursor: pointer;
+      transition: background 0.12s ease, transform 0.08s ease;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+    .btn:hover { background: var(--teal-hover); }
+    .btn:active { transform: translateY(1px); }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn.secondary { background: var(--teal-input); }
+    .btn.secondary:hover { background: var(--teal-console); }
+    .btn.danger { background: var(--crimson); border-color: #ffffff; }
+    .btn.danger:hover { background: var(--crimson-dark); }
+    .btn.small { padding: 6px 10px; font-size: 12px; }
+
+    /* Stage Stepper */
+    .stage-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+      gap: 10px;
+    }
+    .stage-box {
+      background: var(--teal-input);
+      border: 1.5px solid rgba(255, 255, 255, 0.55);
+      border-radius: 9px;
+      padding: 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .stage-box.passed {
+      background: #007d59;
+      border-color: #ffffff;
+    }
+    .stage-name {
+      font-size: 12px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+    .stage-meta {
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+
+    /* Console & Prose Boxes */
+    .console-box {
+      background: var(--teal-console);
+      border: 1px solid rgba(255, 255, 255, 0.55);
+      border-radius: 8px;
+      padding: 14px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12.5px;
+      line-height: 1.55;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 440px;
+      overflow-y: auto;
+    }
+    .prose-box {
+      background: var(--teal-console);
+      border: 1px solid rgba(255, 255, 255, 0.65);
+      border-radius: 8px;
+      padding: 18px;
+      font-size: 15px;
+      line-height: 1.72;
+      white-space: pre-wrap;
+      max-height: 520px;
+      overflow-y: auto;
+    }
+
+    /* Tables */
+    .table-wrap { overflow-x: auto; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    th, td {
+      text-align: left;
+      padding: 9px 10px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.28);
+      vertical-align: top;
+    }
+    th {
+      font-size: 11.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      background: var(--teal-input);
+    }
+    tr:hover td { background: rgba(0, 0, 0, 0.12); }
+
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 800;
+      text-transform: uppercase;
+      border: 1px solid rgba(255, 255, 255, 0.75);
+      background: var(--teal-input);
+    }
+    .badge.ok { background: #007d59; }
+    .badge.bad { background: var(--crimson); }
+
+    .diff-item {
+      background: var(--teal-input);
+      border: 1px solid rgba(255, 255, 255, 0.5);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .diff-old { color: #ffd4d8; text-decoration: line-through; }
+    .diff-new { color: #d8ffea; font-weight: 700; }
+
+    .beat-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 360px;
+      overflow-y: auto;
+    }
+    .beat-row {
+      background: var(--teal-input);
+      border: 1px solid rgba(255, 255, 255, 0.45);
+      border-radius: 8px;
+      padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      cursor: pointer;
+    }
+    .beat-row.selected {
+      background: var(--teal-console);
+      border: 2px solid #ffffff;
+    }
+
+    @media (max-width: 980px) {
+      .shell { grid-template-columns: 1fr; }
+      .hero-titles strong { font-size: 40px; }
+      .grid-2, .grid-3, .grid-4 { grid-template-columns: 1fr; }
+    }
+  </style>
 </head>
 <body>
-<header>
-  <div>
-    <h1>Qwen Book Studio</h1>
-    <div class="small">WALT-Style Controller-Owned Context · Pure Local Ollama Qwen · SQLite WAL Receipts · 150–250 Beats · Anti-LLM Style Gate</div>
-  </div>
-  <div class="row">
-    <span id="ollama-badge" class="badge warn">Scanning Ollama…</span>
-    <span id="lock-badge" class="badge">Lock: local</span>
-    <button class="secondary" onclick="loadStatusAndConfig()">Scan Ollama</button>
-    <button id="kill-btn" class="danger" onclick="toggleKillSwitch()">Kill Switch (Pause)</button>
-  </div>
-</header>
+  <div class="shell">
+    <!-- LEFT SIDEBAR -->
+    <aside class="sidebar">
+      <div class="brand-card">
+        <img src="/brand/logo.png" alt="Tomey General Company, LLC" />
+      </div>
 
-<main>
-  <!-- LEFT SIDEBAR: CONTROLLER CONFIG & PROJECTS -->
-  <section>
-    <div class="card">
-      <h2>1. Qwen Controller &amp; Style Gate Config</h2>
-      <div class="small" style="margin-bottom:6px">Persisted automatically in SQLite WAL — zero CLI flags needed.</div>
-      <label>Local Qwen Model (Ollama)</label>
-      <select id="cfg-model"></select>
-      <div class="grid2">
-        <div><label>Ollama URL</label><input id="cfg-url" value="http://127.0.0.1:11434"></div>
-        <div><label>Context Window (num_ctx)</label><input id="cfg-ctx" type="number" min="2048" max="65536" step="1024" value="8192"></div>
-      </div>
-      <label>Shared OS Ollama Lock Path (blank = default; share with WALT/MAVIS/LOTUS)</label>
-      <input id="cfg-lock" placeholder="e.g. ~/.local/share/el-grande/data/ollama-inference.lock">
-      <div class="grid2">
-        <div><label>Target Beats (150–250)</label><input id="cfg-beats" type="number" min="150" max="250" value="180"></div>
-        <div><label>Min Words / Beat (700–1000)</label><input id="cfg-minw" type="number" min="700" max="1000" value="750"></div>
-      </div>
-      <div class="grid2">
-        <div><label>Verbatim Anchor Words</label><input id="cfg-anchor" type="number" min="500" max="3000" step="100" value="1500"></div>
-        <div><label>Max Gate Retries</label><input id="cfg-retries" type="number" min="1" max="8" value="3"></div>
-      </div>
-      <div class="grid2">
-        <div><label>Beat Cooldown (sec)</label><input id="cfg-cool" type="number" min="0" max="120" step="0.5" value="1"></div>
-        <div><label>Continuity Every N Beats</label><input id="cfg-cont" type="number" min="0" max="100" value="10"></div>
-      </div>
-      <div class="grid2">
-        <div><label>READ Chunk Bytes</label><input id="cfg-chunk" type="number" min="800" max="16000" step="200" value="3200"></div>
-        <div><label>Circuit Breaker Fails</label><input id="cfg-cb" type="number" min="1" max="20" value="3"></div>
-      </div>
-      <label class="check"><input type="checkbox" id="cfg-gates" checked> Enforce Sequential Stage Gates</label>
-      <label class="check"><input type="checkbox" id="cfg-approve"> Require Human Sign-Off After Concept / Outline / Beat Plan</label>
-      <label class="check"><input type="checkbox" id="cfg-autoleg" checked> Auto-Extract New Ledger Facts After Each Beat</label>
-      <label class="check"><input type="checkbox" id="cfg-em" checked> Ban Em Dashes (—, spaced –, --)</label>
-      <label class="check"><input type="checkbox" id="cfg-sig" checked> Ban Discipline Signposting</label>
-      <label class="check"><input type="checkbox" id="cfg-fill" checked> Ban AI Filler Openers</label>
-      <label class="check"><input type="checkbox" id="cfg-bul" checked> Ban Bullet Lists in Narrative Beats</label>
-      <label class="check"><input type="checkbox" id="cfg-wrap" checked> Strict NO WRAP-UP on Non-Final Beats</label>
-      <label class="check"><input type="checkbox" id="cfg-meta" checked> WALT Qwen3 Meta-Preamble &amp; Tag Guard</label>
-      <div class="row" style="margin-top:10px">
-        <button onclick="saveConfig()">Save Controller Config</button>
-        <span id="cfg-msg" class="small"></span>
-      </div>
-    </div>
+      <nav class="nav-list">
+        <button class="nav-btn active" data-tab="clearance" onclick="switchTab('clearance')">Clearance Gate</button>
+        <button class="nav-btn" data-tab="books" onclick="switchTab('books')">Book Pipeline</button>
+        <button class="nav-btn" data-tab="ledger" onclick="switchTab('ledger')">Rolling Ledger</button>
+        <button class="nav-btn" data-tab="controller" onclick="switchTab('controller')">Controller &amp; Voice</button>
+        <button class="nav-btn" data-tab="receipts" onclick="switchTab('receipts')">Receipts &amp; Audit</button>
+      </nav>
 
-    <div class="card">
-      <h2>2. Book Projects</h2>
-      <label>Select Book</label>
-      <select id="proj-select" onchange="loadProject(this.value)"></select>
-      <hr style="border:0;border-top:1px solid var(--border);margin:12px 0">
-      <label>New Book Title</label>
-      <input id="new-title" placeholder="Title of your book">
-      <label>Book Premise / Brief</label>
-      <textarea id="new-brief" placeholder="Core thesis, plot arc, or argument (min 10 chars)..."></textarea>
-      <label>Style Guide</label>
-      <input id="new-style" value="Direct, grounded prose. Zero em dashes. Zero filler openers. No premature wrap-ups.">
-      <label>Optional Research / Source Notes (for chunked READ stage)</label>
-      <textarea id="new-source" placeholder="Paste raw notes, research, or transcripts here; the READ stage slices into ~3,200-byte chunks and extracts verbatim-quoted facts..."></textarea>
-      <div class="row" style="margin-top:10px">
-        <button onclick="createBook()">Create Book Project</button>
-        <span id="proj-msg" class="small"></span>
-      </div>
-    </div>
-  </section>
-
-  <!-- RIGHT MAIN PANEL -->
-  <section>
-    <div class="card">
-      <div class="row" style="justify-content:space-between">
-        <div>
-          <h2 id="book-header" style="margin-bottom:2px">3. Stage Gates &amp; Unattended Autopilot</h2>
-          <div id="book-sub" class="small">Select or create a book project to begin.</div>
+      <div class="status-card">
+        <div class="status-title">
+          <span id="sysDot" class="dot"></span>
+          <span>System Status</span>
         </div>
+        <div id="clearanceBadge" class="clearance-pill pending">CLEARANCE: NOT RUN</div>
+        <div id="sysSummary" class="status-kv">Connecting to local Qwen controller...</div>
         <div class="row">
-          <span id="auto-badge" class="badge">Autopilot: idle</span>
-          <button class="ok" onclick="startAutopilot()">Start Overnight Autopilot</button>
-          <button class="secondary" onclick="stopAutopilot()">Stop Autopilot</button>
-          <button class="secondary" onclick="runContinuity()">Run Continuity Audit</button>
-          <button class="secondary" onclick="exportBook('md')">Export .md</button>
-          <button class="secondary" onclick="exportBook('html')">Export .html</button>
+          <button id="btnKillSwitch" class="btn danger small" style="flex:1" onclick="togglePause()">Kill Switch (Pause)</button>
+          <button class="btn secondary small" onclick="refreshAll()">Refresh</button>
         </div>
+      </div>
+    </aside>
+
+    <!-- MAIN WORKSPACE -->
+    <main class="workspace">
+      <header class="hero-header">
+        <div class="hero-left">
+          <div class="separator"></div>
+          <div class="hero-titles">
+            <strong>BOOK STUDIO</strong>
+            <span>Tomey General Company, LLC &middot; Local Qwen Controller Workspace</span>
+          </div>
+        </div>
+        <div class="seal-box">
+          <img src="/brand/seal.png" alt="Official Seal of Quality — Tomey General Company, LLC" />
+        </div>
+      </header>
+
+      <div id="liveBanner" class="live-banner">
+        <span id="liveBannerText">Qwen generating...</span>
+        <span id="liveBannerStats">0 words &middot; 0.0s</span>
       </div>
 
-      <div class="gate-grid" id="gate-grid"></div>
-      <div id="stage-msg" class="small" style="margin-top:6px"></div>
+      <div id="toast" class="toast"></div>
 
-      <div style="margin-top:12px;border-top:1px solid var(--border);padding-top:10px">
-        <div class="row" style="justify-content:space-between">
-          <span class="small"><strong>Chunked READ Stage Source Buffer</strong> — editing source/brief revokes stale downstream gates automatically.</span>
-          <span id="read-progress" class="badge">0 / 0 bytes</span>
-        </div>
-        <textarea id="src-box" style="margin-top:6px;min-height:60px" placeholder="Paste or update source research text for this book..."></textarea>
-        <div class="row" style="margin-top:6px">
-          <button class="secondary" onclick="saveSourceText()">Save Source (Updates Digest)</button>
-          <button onclick="runReadStage()">Run Chunked READ Stage</button>
-        </div>
-      </div>
-    </div>
+      <!-- TAB 1: 500-1000 WORD RANDOM-TOPIC CLEARANCE GATE -->
+      <section id="tab-clearance" class="tab-pane active">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Random-Topic Clearance Gate Test (500 &ndash; 1,000 Words)</h2>
+              <p class="panel-sub">To clear this controller build, local Qwen must produce sustained, clean prose on a random topic that passes the Anti-LLM Style Gate and sentence-by-sentence review.</p>
+            </div>
+            <div class="row">
+              <button id="btnClear500" class="btn" onclick="runClearanceTest(500, true)">Run 500w Random Clearance</button>
+              <button id="btnClear1000" class="btn danger" onclick="runClearanceTest(1000, true)">Run 1,000w Random Clearance</button>
+            </div>
+          </div>
 
-    <div class="card">
-      <h2>4. Beat-Level Chunks (150–250), Gated Edit &amp; ~1,500-Word Verbatim Prose Anchor</h2>
-      <div class="row" style="justify-content:space-between;margin-bottom:8px">
-        <div id="anchor-meta" class="small">Verbatim Prose Anchor: 0 words</div>
-        <div class="row">
-          <button onclick="draftNextBeat(1)">Draft Next 1 Beat</button>
-          <button class="secondary" onclick="draftNextBeat(3)">Draft Next 3 Beats</button>
-        </div>
-      </div>
-      <div id="anchor-box" class="log" style="max-height:110px;margin-bottom:10px">No committed beats yet. Once Beat #1 passes the REVIEW Style Gate, the last ~1,500 words of actual verbatim prose appear here.</div>
-      <div id="beats-msg" class="small" style="margin-bottom:8px"></div>
-      <div style="overflow-x:auto;max-height:280px">
-        <table>
-          <thead><tr><th>#</th><th>Ch</th><th>Beat Title &amp; Objective</th><th>Status</th><th>Words</th><th>Tries</th><th>Actions</th></tr></thead>
-          <tbody id="beats-body"></tbody>
-        </table>
-      </div>
-      <div id="reader-wrap" style="margin-top:12px;display:none">
-        <div class="row" style="justify-content:space-between;margin-bottom:6px">
-          <strong id="reader-title" style="font-size:13px"></strong>
-          <button class="secondary" onclick="editActiveBeat()">Run Gated EDIT Polish on Beat</button>
-        </div>
-        <div id="reader-prose" class="prose-box"></div>
-      </div>
-    </div>
+          <div class="subcard">
+            <div class="grid-3">
+              <label class="field" style="grid-column: span 2;">
+                <span>Topic (leave blank to pick a random topic)</span>
+                <input id="qtTopic" type="text" placeholder="Leave empty for random topic, or enter your own..." />
+              </label>
+              <label class="field">
+                <span>Word Floor (200 &ndash; 1,200)</span>
+                <input id="qtMinWords" type="number" min="200" max="1200" value="500" />
+              </label>
+            </div>
+            <div class="row">
+              <button id="btnClearCustom" class="btn secondary" onclick="runClearanceTest(null, false)">Run Custom Clearance Test</button>
+              <button class="btn secondary" onclick="pickRandomTopic()">Roll Random Topic</button>
+              <span id="qtMeta" style="font-size:13px;font-weight:700;"></span>
+            </div>
+          </div>
 
-    <div class="grid2">
-      <div class="card">
-        <h2>5. Rolling SQLite State Ledger (Locked Canon)</h2>
-        <div class="grid2">
-          <select id="led-cat">
-            <option value="definition">definition</option>
-            <option value="timeline">timeline</option>
-            <option value="argument_dependency">argument_dependency</option>
-            <option value="terminology">terminology</option>
-            <option value="character">character</option>
-            <option value="source_fact">source_fact</option>
-          </select>
-          <input id="led-key" placeholder="Locked Term / Fact Key">
+          <div class="subcard">
+            <div class="row" style="justify-content:space-between;">
+              <h3>Clearance Output &amp; Style Gate Verdict</h3>
+              <span id="qtVerdictBadge" class="badge">READY</span>
+            </div>
+            <div id="qtProse" class="prose-box">Click "Run 500w Random Clearance" or "Run 1,000w Random Clearance" to verify local Qwen end-to-end through the controller, sentence reviewer, and deterministic Anti-LLM Style Gate.</div>
+            <div id="qtLintReport" class="console-box" style="display:none;"></div>
+            <div id="qtRewrites" style="display:none;flex-direction:column;gap:8px;"></div>
+          </div>
         </div>
-        <input id="led-val" style="margin-top:6px" placeholder="Canonical definition, timeline fact, or dependency...">
-        <div class="grid2" style="margin-top:6px">
-          <input id="led-dep" placeholder="Depends on (optional)">
-          <button onclick="addLedger()">Lock Into SQLite Ledger</button>
+      </section>
+
+      <!-- TAB 2: BOOK PIPELINE & BEATS -->
+      <section id="tab-books" class="tab-pane">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Create Book Project</h2>
+              <p class="panel-sub">Supports full-length books (150&ndash;250 beats) as well as shorter books (8&ndash;300 beats, 100&ndash;1,000 word floors) with per-book voice sample.</p>
+            </div>
+            <button class="btn" onclick="createBookProject()">Create Book Project</button>
+          </div>
+
+          <div class="grid-4">
+            <label class="field" style="grid-column: span 2;">
+              <span>Book Title</span>
+              <input id="newTitle" type="text" placeholder="e.g., Iron Over Huron" />
+            </label>
+            <label class="field">
+              <span>Genre</span>
+              <input id="newGenre" type="text" value="Non-fiction" />
+            </label>
+            <label class="field">
+              <span>Target Beats (8 &ndash; 300)</span>
+              <input id="newTargetBeats" type="number" min="8" max="300" value="180" />
+            </label>
+          </div>
+          <div class="grid-4">
+            <label class="field">
+              <span>Min Words / Beat (100 &ndash; 1,000)</span>
+              <input id="newMinWords" type="number" min="100" max="1000" value="750" />
+            </label>
+            <label class="field">
+              <span>Target Words / Beat (100 &ndash; 1,200)</span>
+              <input id="newTargetWords" type="number" min="100" max="1200" value="850" />
+            </label>
+            <label class="field" style="grid-column: span 2;">
+              <span>Style Guide</span>
+              <input id="newStyleGuide" type="text" value="Grounded, concrete, human-cadenced prose. Zero AI filler." />
+            </label>
+          </div>
+          <div class="grid-2">
+            <label class="field">
+              <span>Book Brief / Premise</span>
+              <textarea id="newBrief" placeholder="Describe the book premise, arc, core arguments, or characters..."></textarea>
+            </label>
+            <label class="field">
+              <span>Per-Book Voice Sample (Optional &mdash; overrides global voice)</span>
+              <textarea id="newVoiceSample" placeholder="Paste 1-3 paragraphs of the exact voice and cadence you want this book to match..."></textarea>
+            </label>
+          </div>
+          <label class="field">
+            <span>Optional Reference / Source Document (Chunked READ Stage)</span>
+            <textarea id="newSourceText" placeholder="Paste research notes or reference text to ingest through the chunked READ stage..."></textarea>
+          </label>
         </div>
-        <div id="ledger-list" class="log" style="max-height:220px;margin-top:8px">No ledger entries yet.</div>
-      </div>
 
-      <div class="card">
-        <h2>6. Cryptographic Gate Receipts (qwen_controller_events)</h2>
-        <div class="small" style="margin-bottom:6px">Immutable SHA-256 input/output receipts for every READ, WRITE, REVIEW, EDIT &amp; CONTINUITY gate.</div>
-        <div id="events-list" class="log" style="max-height:290px">No gate receipts yet.</div>
-      </div>
-    </div>
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Active Book Workspace</h2>
+              <p class="panel-sub">Select a book to run sequential stage gates, overnight autopilot, beat drafting, manual edits, or export.</p>
+            </div>
+            <div class="row">
+              <select id="bookSelect" style="width:280px;" onchange="loadSelectedBook()"></select>
+              <button class="btn secondary small" onclick="loadBooks()">Reload</button>
+              <button id="btnDeleteBook" class="btn danger small" onclick="deleteSelectedBook()">Delete Book</button>
+            </div>
+          </div>
 
-    <div class="card">
-      <h2>7. Quick 500-Word Topic Smoke Test (Local Qwen + Style Gate)</h2>
-      <div class="row">
-        <div style="flex:3"><label>Topic (leave blank for random)</label><input id="qt-topic" placeholder="Click Pick Random Topic or type any subject..."></div>
-        <div style="flex:1"><label>Min Words</label><input id="qt-words" type="number" min="200" max="1200" value="500"></div>
-      </div>
-      <div class="row" style="margin-top:8px">
-        <button class="secondary" onclick="pickRandomTopic()">Pick Random Topic</button>
-        <button onclick="runQuickTest()">Run 500-Word Qwen Test</button>
-      </div>
-      <div id="qt-status" class="small" style="margin-top:6px"></div>
-      <div id="qt-out" class="prose-box" style="margin-top:6px;max-height:220px">Run a quick 500-word test anytime to verify local Qwen + WALT controller + Anti-LLM Style Gate end-to-end.</div>
-    </div>
-  </section>
-</main>
+          <div id="bookWorkspace" style="display:none;flex-direction:column;gap:14px;">
+            <div class="subcard">
+              <div class="row" style="justify-content:space-between;">
+                <h3 id="activeBookTitle">Book</h3>
+                <div class="row">
+                  <button class="btn small" onclick="startAutopilot()">Start Overnight Autopilot</button>
+                  <button class="btn danger small" onclick="stopAutopilot()">Stop Autopilot</button>
+                  <a id="btnExportMd" class="btn secondary small" target="_blank" href="#">Export .md</a>
+                  <a id="btnExportHtml" class="btn secondary small" target="_blank" href="#">Export .html</a>
+                </div>
+              </div>
+              <div id="activeBookMeta" class="status-kv"></div>
+            </div>
+
+            <div class="subcard">
+              <h3>Sequential Stage Gates</h3>
+              <div id="stageStepper" class="stage-grid"></div>
+              <div class="row">
+                <button class="btn small" onclick="runStage('read')">Run READ Chunks</button>
+                <button class="btn small" onclick="runStage('concept')">Run Concept Gate</button>
+                <button class="btn small" onclick="runStage('outline')">Run Outline Gate</button>
+                <button class="btn small" onclick="runStage('beat-plan')">Run Beat Plan Gate</button>
+                <button class="btn small" onclick="draftNextBeat()">Draft Next Beat</button>
+                <button class="btn secondary small" onclick="runContinuity()">Run Continuity Audit</button>
+              </div>
+            </div>
+
+            <div class="subcard">
+              <div class="row" style="justify-content:space-between;">
+                <h3>Per-Book Voice Sample</h3>
+                <button class="btn small" onclick="saveBookVoice()">Save Book Voice Sample</button>
+              </div>
+              <textarea id="bookVoiceSample" placeholder="Leave blank to inherit global voice sample from Controller & Voice tab..."></textarea>
+            </div>
+
+            <div class="grid-2">
+              <div class="subcard">
+                <div class="row" style="justify-content:space-between;">
+                  <h3>Beats (<span id="beatCountLabel">0</span>)</h3>
+                </div>
+                <div id="beatList" class="beat-list"></div>
+              </div>
+
+              <div class="subcard">
+                <div class="row" style="justify-content:space-between;">
+                  <h3 id="beatInspectorTitle">Beat Inspector</h3>
+                  <div class="row">
+                    <button class="btn small" onclick="draftSelectedBeat()">Draft Beat</button>
+                    <button class="btn secondary small" onclick="aiEditSelectedBeat()">Qwen Edit</button>
+                    <button class="btn small" onclick="saveManualBeat()">Save Manual Edit</button>
+                    <button class="btn danger small" onclick="resetSelectedBeat()">Reset Beat</button>
+                  </div>
+                </div>
+                <div id="beatInspectorMeta" style="font-size:12.5px;color:var(--muted);">Select a beat on the left to inspect, draft, edit, or reset.</div>
+                <textarea id="beatProseEditor" style="min-height:240px;" placeholder="Beat prose will appear here..."></textarea>
+                <div id="beatRewrites" style="display:none;flex-direction:column;gap:6px;"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: ROLLING LEDGER -->
+      <section id="tab-ledger" class="tab-pane">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Rolling State Ledger &amp; Locked Canon</h2>
+              <p class="panel-sub">Locked definitions, timelines, argument dependencies, and terminology injected verbatim into every beat prompt.</p>
+            </div>
+            <button class="btn small" onclick="loadLedger()">Refresh Ledger</button>
+          </div>
+
+          <div class="subcard">
+            <h3>Add / Lock Canon Entry (Active Book)</h3>
+            <div class="grid-3">
+              <label class="field">
+                <span>Category</span>
+                <select id="ledCat">
+                  <option value="definition">definition</option>
+                  <option value="timeline">timeline</option>
+                  <option value="terminology">terminology</option>
+                  <option value="dependency">dependency</option>
+                  <option value="character">character</option>
+                  <option value="fact">fact</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Key</span>
+                <input id="ledKey" type="text" placeholder="e.g., Core Thesis" />
+              </label>
+              <label class="field">
+                <span>Value / Rule</span>
+                <input id="ledVal" type="text" placeholder="Exact fact or locked rule..." />
+              </label>
+            </div>
+            <div class="row">
+              <button class="btn small" onclick="addLedgerEntry()">Lock Entry in SQLite Ledger</button>
+            </div>
+          </div>
+
+          <div class="subcard">
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Category</th><th>Key</th><th>Value</th><th>Beat</th><th>Locked</th><th>Action</th></tr>
+                </thead>
+                <tbody id="ledgerBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: CONTROLLER & VOICE -->
+      <section id="tab-controller" class="tab-pane">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Local Qwen Controller &amp; Voice Configuration</h2>
+              <p class="panel-sub">Zero terminal commands. Every limit, gate rule, timeout, and voice sample persists directly to SQLite.</p>
+            </div>
+            <div class="row">
+              <button class="btn secondary" onclick="refreshLocalModels()">Scan Local Qwen Models</button>
+              <button class="btn" onclick="saveControllerConfig()">Save Controller Config</button>
+            </div>
+          </div>
+
+          <div class="subcard">
+            <h3>Local Ollama &amp; Model Settings (100% Local Qwen Only)</h3>
+            <div class="grid-3">
+              <label class="field">
+                <span>Local Ollama URL</span>
+                <input id="cfgOllamaUrl" type="url" />
+              </label>
+              <label class="field">
+                <span>Active Qwen Model</span>
+                <select id="cfgModel"></select>
+              </label>
+              <label class="field">
+                <span>Context Window (num_ctx)</span>
+                <input id="cfgNumCtx" type="number" min="2048" max="65536" step="1024" />
+              </label>
+            </div>
+            <div class="grid-4">
+              <label class="field">
+                <span>CPU Threads</span>
+                <input id="cfgThreads" type="number" min="1" max="64" />
+              </label>
+              <label class="field">
+                <span>Request Timeout (sec)</span>
+                <input id="cfgTimeout" type="number" min="60" max="3600" />
+              </label>
+              <label class="field">
+                <span>Max Concurrent</span>
+                <input id="cfgMaxConc" type="number" min="1" max="4" />
+              </label>
+              <label class="field">
+                <span>Max Beat Retries</span>
+                <input id="cfgMaxRetries" type="number" min="1" max="6" />
+              </label>
+            </div>
+          </div>
+
+          <div class="subcard">
+            <h3>Beat Chunking, Prose Anchor &amp; Autopilot Defaults</h3>
+            <div class="grid-4">
+              <label class="field">
+                <span>Default Target Beats (8&ndash;300)</span>
+                <input id="cfgTargetBeats" type="number" min="8" max="300" />
+              </label>
+              <label class="field">
+                <span>Default Min Words (100&ndash;1000)</span>
+                <input id="cfgMinWords" type="number" min="100" max="1000" />
+              </label>
+              <label class="field">
+                <span>Default Target Words (100&ndash;1200)</span>
+                <input id="cfgTargetWords" type="number" min="100" max="1200" />
+              </label>
+              <label class="field">
+                <span>Prose Anchor Words</span>
+                <input id="cfgAnchorWords" type="number" min="300" max="3000" />
+              </label>
+            </div>
+            <div class="grid-3">
+              <label class="check"><input id="cfgSentenceReview" type="checkbox" /> Sentence-by-Sentence Review &amp; Polish</label>
+              <label class="check"><input id="cfgStripThink" type="checkbox" /> Strip &lt;think&gt; Tags &amp; Disable Think</label>
+              <label class="check"><input id="cfgRequireApprovals" type="checkbox" /> Require Manual Stage Approvals</label>
+              <label class="check"><input id="cfgAutoLedger" type="checkbox" /> Auto-Extract Locked Canon Ledger</label>
+              <label class="check"><input id="cfgBanEmDash" type="checkbox" /> Ban Em Dashes (&mdash; / --)</label>
+              <label class="check"><input id="cfgBanSignpost" type="checkbox" /> Ban Discipline Signposting</label>
+              <label class="check"><input id="cfgBanFillers" type="checkbox" /> Ban AI Filler Openers</label>
+              <label class="check"><input id="cfgBanBullets" type="checkbox" /> Ban Bullets in Narrative</label>
+              <label class="check"><input id="cfgBanWrapup" type="checkbox" /> Strict No Wrap-Up (Non-Final Beats)</label>
+            </div>
+          </div>
+
+          <div class="subcard">
+            <h3>Global Human Voice Sample</h3>
+            <p class="panel-sub">Used by Clearance Gate Tests and as the fallback voice for any book without its own per-book voice sample.</p>
+            <textarea id="cfgVoiceSample" style="min-height:130px;" placeholder="Paste 1-3 paragraphs of natural human prose whose cadence and rhythm Qwen should match..."></textarea>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: RECEIPTS & AUDIT -->
+      <section id="tab-receipts" class="tab-pane">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>SHA-256 Gate Receipts &amp; Controller Log</h2>
+              <p class="panel-sub">Tamper-evident SQLite receipts for every Clearance Test, READ chunk, Beat Review, Sentence Review, and Auto-Resume.</p>
+            </div>
+            <button class="btn small" onclick="loadReceipts()">Refresh Receipts</button>
+          </div>
+
+          <div class="subcard">
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Time</th><th>Stage</th><th>Event</th><th>Detail</th><th>SHA-256</th></tr>
+                </thead>
+                <tbody id="receiptsBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="subcard">
+            <h3>Live Activity Console</h3>
+            <div id="liveConsole" class="console-box">Tomey General Company — Qwen Book Studio initialized.</div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
 
 <script>
-let activeProjectId = null;
-let activeBeatIdx = null;
-let controllerPaused = false;
-let activeBeats = [];
-let pollTimer = null;
+const state = {
+  status: null,
+  books: [],
+  activeBook: null,
+  activeBeatIndex: null,
+  deleteArmedId: null,
+  logs: [],
+};
 
-async function api(url, opts={}) {
-  const r = await fetch(url, { headers:{'Content-Type':'application/json'}, ...opts });
-  const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(d.detail || d.message || d.error || ('HTTP ' + r.status));
-  return d;
+function logLine(msg) {
+  const ts = new Date().toLocaleTimeString();
+  state.logs.unshift(`[${ts}] ${msg}`);
+  state.logs = state.logs.slice(0, 120);
+  const el = document.getElementById("liveConsole");
+  if (el) el.textContent = state.logs.join("\n");
 }
 
-function esc(s) {
-  return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function showToast(msg, isErr = false) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.className = "toast visible" + (isErr ? " err" : "");
+  logLine((isErr ? "ERROR: " : "") + msg);
+  clearTimeout(window._toastTimer);
+  window._toastTimer = setTimeout(() => { el.className = "toast"; }, 6500);
 }
 
-async function loadStatusAndConfig() {
-  const [st, mod] = await Promise.all([
-    api('/api/v1/controller/status'),
-    api('/api/v1/controller/models').catch(() => ({ ollama_reachable:false, allowed_models:['qwen3:8b'] })),
-  ]);
-  controllerPaused = !!st.paused;
-  const kb = document.getElementById('kill-btn');
-  kb.textContent = controllerPaused ? 'Resume Qwen Controller' : 'Kill Switch (Pause)';
-  kb.className = controllerPaused ? 'ok' : 'danger';
-
-  const ob = document.getElementById('ollama-badge');
-  ob.textContent = mod.ollama_reachable ? `Ollama Ready · ${st.default_model}` : `Ollama Offline (${st.ollama_url})`;
-  ob.className = 'badge ' + (mod.ollama_reachable ? 'ok' : 'warn');
-  document.getElementById('lock-badge').textContent = 'Lock: ' + (st.ollama_lock_path || 'default').split('/').pop();
-
-  const sel = document.getElementById('cfg-model');
-  const models = mod.allowed_models || ['qwen3:8b'];
-  sel.innerHTML = models.map(m => `<option value="${esc(m)}">${esc(m)}</option>`).join('');
-  const c = st.config || {};
-  sel.value = c.default_model || 'qwen3:8b';
-  document.getElementById('cfg-url').value = c.ollama_url || 'http://127.0.0.1:11434';
-  document.getElementById('cfg-ctx').value = c.num_ctx || 8192;
-  document.getElementById('cfg-lock').value = c.ollama_lock_path || '';
-  document.getElementById('cfg-beats').value = c.target_beats || 180;
-  document.getElementById('cfg-minw').value = c.min_words || 750;
-  document.getElementById('cfg-anchor').value = c.prose_anchor_words || 1500;
-  document.getElementById('cfg-retries').value = c.max_beat_retries || 3;
-  document.getElementById('cfg-cool').value = c.beat_cooldown_s ?? 1;
-  document.getElementById('cfg-cont').value = c.continuity_every_n_beats ?? 10;
-  document.getElementById('cfg-chunk').value = c.read_chunk_bytes || 3200;
-  document.getElementById('cfg-cb').value = c.max_consecutive_failures || 3;
-  document.getElementById('cfg-gates').checked = c.enforce_stage_gates !== false;
-  document.getElementById('cfg-approve').checked = !!c.require_stage_approval;
-  document.getElementById('cfg-autoleg').checked = c.auto_extract_ledger !== false;
-  document.getElementById('cfg-em').checked = c.ban_em_dashes !== false;
-  document.getElementById('cfg-sig').checked = c.ban_discipline_signposting !== false;
-  document.getElementById('cfg-fill').checked = c.ban_filler_openers !== false;
-  document.getElementById('cfg-bul').checked = c.ban_narrative_bullets !== false;
-  document.getElementById('cfg-wrap').checked = c.ban_nonfinal_wrapup !== false;
-  document.getElementById('cfg-meta').checked = c.ban_meta_preamble !== false;
+function switchTab(name) {
+  document.querySelectorAll(".tab-pane").forEach(p => p.classList.remove("active"));
+  document.querySelectorAll(".nav-btn").forEach(b => b.classList.remove("active"));
+  const pane = document.getElementById("tab-" + name);
+  const btn = document.querySelector(`.nav-btn[data-tab="${name}"]`);
+  if (pane) pane.classList.add("active");
+  if (btn) btn.classList.add("active");
+  if (name === "ledger") loadLedger();
+  if (name === "receipts") loadReceipts();
+  if (name === "books") loadBooks();
 }
 
-async function saveConfig() {
-  const msg = document.getElementById('cfg-msg');
+async function api(url, opts = {}) {
+  const res = await fetch(url, {
+    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+    ...opts,
+  });
+  let data = null;
+  try { data = await res.json(); } catch (_) {}
+  if (!res.ok) {
+    const detail = (data && (data.detail || data.error)) || `HTTP ${res.status}`;
+    throw new Error(detail);
+  }
+  return data;
+}
+
+function escapeHtml(s) {
+  return String(s || "").replace(/[&<>"']/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[c]));
+}
+
+async function loadStatus() {
   try {
-    await api('/api/v1/controller/config', {
-      method: 'POST',
-      body: JSON.stringify({
-        default_model: document.getElementById('cfg-model').value,
-        ollama_url: document.getElementById('cfg-url').value.trim(),
-        num_ctx: Number(document.getElementById('cfg-ctx').value || 8192),
-        ollama_lock_path: document.getElementById('cfg-lock').value.trim(),
-        target_beats: Number(document.getElementById('cfg-beats').value || 180),
-        min_words: Number(document.getElementById('cfg-minw').value || 750),
-        prose_anchor_words: Number(document.getElementById('cfg-anchor').value || 1500),
-        max_beat_retries: Number(document.getElementById('cfg-retries').value || 3),
-        beat_cooldown_s: Number(document.getElementById('cfg-cool').value || 0),
-        continuity_every_n_beats: Number(document.getElementById('cfg-cont').value || 0),
-        read_chunk_bytes: Number(document.getElementById('cfg-chunk').value || 3200),
-        max_consecutive_failures: Number(document.getElementById('cfg-cb').value || 3),
-        enforce_stage_gates: document.getElementById('cfg-gates').checked,
-        require_stage_approval: document.getElementById('cfg-approve').checked,
-        auto_extract_ledger: document.getElementById('cfg-autoleg').checked,
-        ban_em_dashes: document.getElementById('cfg-em').checked,
-        ban_discipline_signposting: document.getElementById('cfg-sig').checked,
-        ban_filler_openers: document.getElementById('cfg-fill').checked,
-        ban_narrative_bullets: document.getElementById('cfg-bul').checked,
-        ban_nonfinal_wrapup: document.getElementById('cfg-wrap').checked,
-        ban_meta_preamble: document.getElementById('cfg-meta').checked,
-      }),
-    });
-    msg.textContent = 'Saved to SQLite WAL.';
-    await loadStatusAndConfig();
-  } catch (e) {
-    msg.textContent = 'Error: ' + e.message;
+    const st = await api("/api/v1/controller/status");
+    state.status = st;
+
+    const dot = document.getElementById("sysDot");
+    const paused = !!st.paused;
+    const busy = !!st.live_progress || (st.active_calls || 0) > 0;
+    dot.className = "dot" + (paused ? " paused" : (busy ? " busy" : ""));
+
+    const killBtn = document.getElementById("btnKillSwitch");
+    killBtn.textContent = paused ? "Resume Controller" : "Kill Switch (Pause)";
+    killBtn.className = paused ? "btn small" : "btn danger small";
+
+    const clr = st.clearance || {};
+    const clrBadge = document.getElementById("clearanceBadge");
+    if (clr.passed) {
+      clrBadge.className = "clearance-pill passed";
+      clrBadge.textContent = "CLEARANCE: PASSED";
+    } else if (clr.status === "REJECTED") {
+      clrBadge.className = "clearance-pill rejected";
+      clrBadge.textContent = "CLEARANCE: REJECTED";
+    } else {
+      clrBadge.className = "clearance-pill pending";
+      clrBadge.textContent = "CLEARANCE: NOT RUN";
+    }
+
+    const summary = document.getElementById("sysSummary");
+    summary.innerHTML =
+      `<div><strong>Model:</strong> ${escapeHtml(st.default_model)}</div>` +
+      `<div><strong>State:</strong> ${paused ? "PAUSED" : (busy ? "GENERATING" : "READY")}</div>` +
+      `<div><strong>Context:</strong> ${st.limits?.num_ctx || 8192} &middot; <strong>Timeout:</strong> ${st.limits?.request_timeout_s || 900}s</div>` +
+      `<div><strong>Autopilots:</strong> ${(st.running_autopilots || []).length} active</div>`;
+
+    const banner = document.getElementById("liveBanner");
+    if (st.live_progress) {
+      banner.classList.add("visible");
+      document.getElementById("liveBannerText").textContent =
+        `Live Qwen Stream [${st.live_progress.stage}] on ${st.live_progress.model}...`;
+      document.getElementById("liveBannerStats").textContent =
+        `~${st.live_progress.words_est || 0} words (${st.live_progress.chars || 0} chars) · ${st.live_progress.elapsed_s || 0}s`;
+    } else {
+      banner.classList.remove("visible");
+    }
+  } catch (err) {
+    document.getElementById("sysSummary").textContent = "Controller unreachable: " + err.message;
   }
 }
 
-async function toggleKillSwitch() {
-  await api(controllerPaused ? '/api/v1/controller/resume' : '/api/v1/controller/pause', { method:'POST' });
-  await loadStatusAndConfig();
-  if (activeProjectId) await loadProject(activeProjectId);
-}
-
-async function loadProjects() {
-  const d = await api('/api/v1/books');
-  const sel = document.getElementById('proj-select');
-  const list = d.projects || [];
-  sel.innerHTML = list.length
-    ? list.map(p => `<option value="${esc(p.id)}">${esc(p.title)} (${p.beats_committed||0}/${p.beats_total||p.target_beats} beats · ${p.total_words||0}w)</option>`).join('')
-    : '<option value="">-- No projects yet --</option>';
-  if (activeProjectId && list.some(p => p.id === activeProjectId)) {
-    sel.value = activeProjectId;
-  } else if (list.length) {
-    activeProjectId = list[0].id;
-    sel.value = activeProjectId;
-  }
-  if (activeProjectId) await loadProject(activeProjectId);
-}
-
-async function createBook() {
-  const msg = document.getElementById('proj-msg');
+async function loadConfigForm() {
   try {
-    const r = await api('/api/v1/books', {
-      method: 'POST',
-      body: JSON.stringify({
-        title: document.getElementById('new-title').value.trim(),
-        brief: document.getElementById('new-brief').value.trim(),
-        style_guide: document.getElementById('new-style').value.trim(),
-        source_text: document.getElementById('new-source').value.trim(),
-      }),
-    });
-    activeProjectId = r.project.id;
-    document.getElementById('new-title').value = '';
-    document.getElementById('new-brief').value = '';
-    document.getElementById('new-source').value = '';
-    msg.textContent = 'Created!';
-    await loadProjects();
-  } catch (e) {
-    msg.textContent = 'Error: ' + e.message;
+    const [{ config }, modelsRes] = await Promise.all([
+      api("/api/v1/controller/config"),
+      api("/api/v1/controller/models").catch(() => ({ installed_qwen_models: [], allowed_qwen_models: [] })),
+    ]);
+
+    const sel = document.getElementById("cfgModel");
+    const installed = modelsRes.installed_qwen_models || [];
+    const allowed = modelsRes.allowed_qwen_models || [];
+    const allModels = Array.from(new Set([config.default_model, ...installed, ...allowed].filter(Boolean)));
+    sel.innerHTML = allModels.map(m => {
+      const tag = installed.includes(m) ? " (installed)" : "";
+      return `<option value="${escapeHtml(m)}">${escapeHtml(m + tag)}</option>`;
+    }).join("");
+    sel.value = config.default_model || "";
+
+    document.getElementById("cfgOllamaUrl").value = config.ollama_url || "http://127.0.0.1:11434";
+    document.getElementById("cfgNumCtx").value = config.num_ctx || 8192;
+    document.getElementById("cfgThreads").value = config.num_threads || 6;
+    document.getElementById("cfgTimeout").value = config.request_timeout_s || 900;
+    document.getElementById("cfgMaxConc").value = config.max_concurrent || 1;
+    document.getElementById("cfgMaxRetries").value = config.max_beat_retries || 3;
+    document.getElementById("cfgTargetBeats").value = config.target_beats || 180;
+    document.getElementById("cfgMinWords").value = config.min_words || 750;
+    document.getElementById("cfgTargetWords").value = config.target_words || 850;
+    document.getElementById("cfgAnchorWords").value = config.prose_anchor_words || 1500;
+
+    document.getElementById("cfgSentenceReview").checked = config.sentence_review_enabled !== false;
+    document.getElementById("cfgStripThink").checked = config.strip_think_tags !== false;
+    document.getElementById("cfgRequireApprovals").checked = !!config.require_stage_approvals;
+    document.getElementById("cfgAutoLedger").checked = config.auto_extract_ledger !== false;
+    document.getElementById("cfgBanEmDash").checked = config.ban_em_dashes !== false;
+    document.getElementById("cfgBanSignpost").checked = config.ban_discipline_signposting !== false;
+    document.getElementById("cfgBanFillers").checked = config.ban_filler_openers !== false;
+    document.getElementById("cfgBanBullets").checked = config.ban_narrative_bullets !== false;
+    document.getElementById("cfgBanWrapup").checked = config.ban_nonfinal_wrapup !== false;
+    document.getElementById("cfgVoiceSample").value = config.voice_sample || "";
+  } catch (err) {
+    showToast("Failed to load config: " + err.message, true);
   }
 }
 
-async function loadProject(pid) {
-  if (!pid) return;
-  activeProjectId = pid;
-  const d = await api(`/api/v1/books/${pid}`);
-  const p = d.project;
-  activeBeats = d.beats || [];
+async function refreshLocalModels() {
+  await loadConfigForm();
+  showToast("Scanned local Ollama for installed Qwen models.");
+}
 
-  document.getElementById('book-header').textContent = `3. ${p.title}`;
-  document.getElementById('book-sub').textContent =
-    `${p.beats_committed||0}/${p.beats_total||p.target_beats} beats committed · ${(p.total_words||0).toLocaleString()} words · Floor ≥${p.min_words}w · Digest ${String(p.source_digest||'').slice(0,10)}`;
-
-  const ap = d.autopilot || {};
-  const ab = document.getElementById('auto-badge');
-  ab.textContent = `Autopilot: ${ap.status || 'idle'}` + (ap.error ? ` (${ap.error})` : '');
-  ab.className = 'badge ' + (ap.running ? 'ok' : (ap.error ? 'err' : ''));
-
-  if (ap.running && !pollTimer) {
-    pollTimer = setInterval(() => activeProjectId && loadProject(activeProjectId), 4000);
-  } else if (!ap.running && pollTimer) {
-    clearInterval(pollTimer);
-    pollTimer = null;
+async function saveControllerConfig() {
+  const payload = {
+    ollama_url: document.getElementById("cfgOllamaUrl").value.trim(),
+    default_model: document.getElementById("cfgModel").value.trim(),
+    num_ctx: Number(document.getElementById("cfgNumCtx").value),
+    num_threads: Number(document.getElementById("cfgThreads").value),
+    request_timeout_s: Number(document.getElementById("cfgTimeout").value),
+    max_concurrent: Number(document.getElementById("cfgMaxConc").value),
+    max_beat_retries: Number(document.getElementById("cfgMaxRetries").value),
+    target_beats: Number(document.getElementById("cfgTargetBeats").value),
+    min_words: Number(document.getElementById("cfgMinWords").value),
+    target_words: Number(document.getElementById("cfgTargetWords").value),
+    prose_anchor_words: Number(document.getElementById("cfgAnchorWords").value),
+    sentence_review_enabled: document.getElementById("cfgSentenceReview").checked,
+    strip_think_tags: document.getElementById("cfgStripThink").checked,
+    require_stage_approvals: document.getElementById("cfgRequireApprovals").checked,
+    auto_extract_ledger: document.getElementById("cfgAutoLedger").checked,
+    ban_em_dashes: document.getElementById("cfgBanEmDash").checked,
+    ban_discipline_signposting: document.getElementById("cfgBanSignpost").checked,
+    ban_filler_openers: document.getElementById("cfgBanFillers").checked,
+    ban_narrative_bullets: document.getElementById("cfgBanBullets").checked,
+    ban_nonfinal_wrapup: document.getElementById("cfgBanWrapup").checked,
+    voice_sample: document.getElementById("cfgVoiceSample").value,
+  };
+  try {
+    await api("/api/v1/controller/config", { method: "POST", body: JSON.stringify(payload) });
+    showToast("Controller configuration & voice sample saved to SQLite.");
+    await loadStatus();
+  } catch (err) {
+    showToast("Save config failed: " + err.message, true);
   }
+}
 
-  document.getElementById('src-box').value = p.source_text || '';
-  document.getElementById('read-progress').textContent = `${p.read_cursor||0} / ${p.source_bytes||0} bytes (${(p.notes||[]).length} quoted facts)`;
+async function togglePause() {
+  try {
+    const isPaused = state.status && state.status.paused;
+    await api(isPaused ? "/api/v1/controller/resume" : "/api/v1/controller/pause", { method: "POST" });
+    showToast(isPaused ? "Controller resumed." : "Kill switch engaged — controller PAUSED.");
+    await loadStatus();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+/* CLEARANCE GATE TEST */
+async function pickRandomTopic() {
+  try {
+    const res = await api("/api/v1/controller/quick-test/topics");
+    const list = res.topics || [];
+    if (list.length) {
+      document.getElementById("qtTopic").value = list[Math.floor(Math.random() * list.length)];
+    }
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+async function runClearanceTest(presetWords, forceRandom) {
+  const topicInput = document.getElementById("qtTopic");
+  const minInput = document.getElementById("qtMinWords");
+  if (presetWords) minInput.value = presetWords;
+  const minWords = Number(minInput.value || 500);
+  const topic = forceRandom ? null : (topicInput.value.trim() || null);
+
+  const btns = ["btnClear500", "btnClear1000", "btnClearCustom"].map(id => document.getElementById(id));
+  btns.forEach(b => b.disabled = true);
+  document.getElementById("qtVerdictBadge").className = "badge";
+  document.getElementById("qtVerdictBadge").textContent = "RUNNING...";
+  document.getElementById("qtProse").textContent = `Running ${minWords}-word Clearance Gate Test with local Qwen...`;
+  document.getElementById("qtLintReport").style.display = "none";
+  document.getElementById("qtRewrites").style.display = "none";
+  logLine(`Started ${minWords}w Clearance Gate Test (topic=${topic || "RANDOM"})`);
+
+  try {
+    const res = await api("/api/v1/controller/quick-test", {
+      method: "POST",
+      body: JSON.stringify({ topic, min_words: minWords }),
+    });
+    if (res.topic) topicInput.value = res.topic;
+    document.getElementById("qtMeta").textContent =
+      `Topic: "${res.topic}" · ${res.word_count}w (floor ${res.min_words}w) · ${res.attempts} attempt(s) · ${res.model}`;
+    document.getElementById("qtProse").textContent = res.prose || "(no output)";
+
+    const badge = document.getElementById("qtVerdictBadge");
+    if (res.passed) {
+      badge.className = "badge ok";
+      badge.textContent = "CLEARANCE PASSED";
+      showToast(`Clearance Gate PASSED (${res.word_count} words on attempt ${res.attempts}).`);
+    } else {
+      badge.className = "badge bad";
+      badge.textContent = "CLEARANCE REJECTED";
+      showToast(res.error || "Clearance test rejected by Anti-LLM Style Gate.", true);
+    }
+
+    const lintBox = document.getElementById("qtLintReport");
+    lintBox.style.display = "block";
+    lintBox.textContent = JSON.stringify({
+      clearance_status: res.clearance_status || (res.passed ? "PASSED" : "REJECTED"),
+      word_count: res.word_count,
+      min_words: res.min_words,
+      attempts: res.attempts,
+      violations: (res.lint_report && res.lint_report.violations) || [],
+      sentence_review: res.sentence_review ? {
+        sentence_count: res.sentence_review.sentence_count,
+        flagged_count: res.sentence_review.flagged_count,
+        rewritten_count: res.sentence_review.rewritten_count,
+      } : null,
+    }, null, 2);
+
+    renderRewriteDiffs("qtRewrites", res.sentence_review && res.sentence_review.rewrites);
+    await loadStatus();
+  } catch (err) {
+    document.getElementById("qtVerdictBadge").className = "badge bad";
+    document.getElementById("qtVerdictBadge").textContent = "ERROR";
+    document.getElementById("qtProse").textContent = "Error: " + err.message;
+    showToast("Clearance test error: " + err.message, true);
+  } finally {
+    btns.forEach(b => b.disabled = false);
+  }
+}
+
+function renderRewriteDiffs(containerId, rewrites) {
+  const el = document.getElementById(containerId);
+  if (!el) return;
+  if (!rewrites || !rewrites.length) {
+    el.style.display = "none";
+    el.innerHTML = "";
+    return;
+  }
+  el.style.display = "flex";
+  el.innerHTML = `<div style="font-size:12px;font-weight:800;text-transform:uppercase;">Sentence-by-Sentence Review Rewrites (${rewrites.length})</div>` +
+    rewrites.map(r => (
+      `<div class="diff-item">` +
+      `<div><span class="badge">Sentence #${r.id}</span> <strong>${escapeHtml(r.reason)}</strong></div>` +
+      `<div class="diff-old">${escapeHtml(r.old)}</div>` +
+      `<div class="diff-new">${escapeHtml(r.new)}</div>` +
+      `</div>`
+    )).join("");
+}
+
+/* BOOKS & PIPELINE */
+async function loadBooks() {
+  try {
+    const res = await api("/api/v1/books");
+    state.books = res.books || [];
+    const sel = document.getElementById("bookSelect");
+    const prevId = state.activeBook ? state.activeBook.id : sel.value;
+    if (!state.books.length) {
+      sel.innerHTML = `<option value="">(No book projects yet)</option>`;
+      document.getElementById("bookWorkspace").style.display = "none";
+      state.activeBook = null;
+      return;
+    }
+    sel.innerHTML = state.books.map(b =>
+      `<option value="${escapeHtml(b.id)}">${escapeHtml(b.title)} (${b.beats_committed || 0}/${b.beats_total || b.target_beats} beats)</option>`
+    ).join("");
+    if (prevId && state.books.some(b => b.id === prevId)) {
+      sel.value = prevId;
+    }
+    await loadSelectedBook();
+  } catch (err) {
+    showToast("Failed to load books: " + err.message, true);
+  }
+}
+
+async function createBookProject() {
+  const title = document.getElementById("newTitle").value.trim();
+  const brief = document.getElementById("newBrief").value.trim();
+  if (!title || !brief) {
+    showToast("Book Title and Brief are required.", true);
+    return;
+  }
+  const payload = {
+    title,
+    brief,
+    genre: document.getElementById("newGenre").value.trim() || "Non-fiction",
+    style_guide: document.getElementById("newStyleGuide").value.trim(),
+    voice_sample: document.getElementById("newVoiceSample").value.trim(),
+    source_text: document.getElementById("newSourceText").value,
+    target_beats: Number(document.getElementById("newTargetBeats").value || 180),
+    min_words: Number(document.getElementById("newMinWords").value || 750),
+    target_words: Number(document.getElementById("newTargetWords").value || 850),
+  };
+  try {
+    const res = await api("/api/v1/books", { method: "POST", body: JSON.stringify(payload) });
+    showToast(`Created book "${res.project.title}" (${res.project.target_beats} beats, ${res.project.min_words}w floor).`);
+    document.getElementById("newTitle").value = "";
+    document.getElementById("newBrief").value = "";
+    document.getElementById("newVoiceSample").value = "";
+    document.getElementById("newSourceText").value = "";
+    state.activeBook = res.project;
+    await loadBooks();
+  } catch (err) {
+    showToast("Create book failed: " + err.message, true);
+  }
+}
+
+async function loadSelectedBook() {
+  const id = document.getElementById("bookSelect").value;
+  if (!id) {
+    document.getElementById("bookWorkspace").style.display = "none";
+    state.activeBook = null;
+    return;
+  }
+  try {
+    const res = await api(`/api/v1/books/${encodeURIComponent(id)}`);
+    state.activeBook = res.project;
+    state.deleteArmedId = null;
+    document.getElementById("btnDeleteBook").textContent = "Delete Book";
+    renderBookWorkspace(res);
+  } catch (err) {
+    showToast("Load book failed: " + err.message, true);
+  }
+}
+
+function renderBookWorkspace(data) {
+  const p = data.project;
+  const beats = data.beats || [];
+  document.getElementById("bookWorkspace").style.display = "flex";
+  document.getElementById("activeBookTitle").textContent = `${p.title} (${p.genre})`;
+  document.getElementById("btnExportMd").href = `/api/v1/books/${encodeURIComponent(p.id)}/export`;
+  document.getElementById("btnExportHtml").href = `/api/v1/books/${encodeURIComponent(p.id)}/export.html`;
+  document.getElementById("bookVoiceSample").value = p.voice_sample || "";
+
+  const ap = data.autopilot || {};
+  document.getElementById("activeBookMeta").innerHTML =
+    `<div><strong>Beats:</strong> ${p.beats_committed || 0} / ${p.beats_total || p.target_beats} committed &middot; ` +
+    `<strong>Words:</strong> ${(p.total_words || 0).toLocaleString()} &middot; ` +
+    `<strong>Floor:</strong> ${p.min_words}&ndash;${p.target_words}w/beat</div>` +
+    `<div><strong>Autopilot:</strong> ${escapeHtml(ap.status || "idle")} ${ap.running ? "(RUNNING)" : ""} ${ap.error ? " — " + escapeHtml(ap.error) : ""}</div>`;
 
   const passed = new Set(p.passed_gates || []);
   const approved = new Set(p.approved_gates || []);
   const stages = [
-    { key:'concept', label:'1. CONCEPT', fn:"runStage('concept')", approvable:true },
-    { key:'outline', label:'2. OUTLINE', fn:"runStage('outline')", approvable:true },
-    { key:'beat_plan', label:`3. BEAT PLAN (${p.target_beats})`, fn:"runStage('beat-plan')", approvable:true },
-    { key:'beat_draft', label:'4. BEAT DRAFT', fn:"draftNextBeat(1)", approvable:false },
+    { key: "read_source", label: "0. READ" },
+    { key: "concept", label: "1. CONCEPT" },
+    { key: "outline", label: "2. OUTLINE" },
+    { key: "beat_plan", label: "3. BEAT PLAN" },
+    { key: "beat_draft", label: "4. BEAT DRAFT" },
+    { key: "continuity_audit", label: "5. CONTINUITY" },
   ];
-  document.getElementById('gate-grid').innerHTML = stages.map(s => {
-    const isP = passed.has(s.key);
-    const isA = approved.has(s.key);
-    return `<div class="gate-box ${isP ? 'passed' : ''}">
-      <div style="font-size:11px;font-family:monospace;margin-bottom:6px">${s.label} ${isP ? (isA ? '✓' : '· Awaiting Approval') : '🔒'}</div>
-      <div class="row">
-        <button onclick="${s.fn}" style="flex:1">${isP ? 'Run Again' : 'Run Gate'}</button>
-        ${s.approvable && isP && !isA ? `<button class="ok" onclick="approveStage('${s.key}')">Approve</button>` : ''}
-      </div>
-    </div>`;
-  }).join('');
+  document.getElementById("stageStepper").innerHTML = stages.map(s => {
+    const ok = passed.has(s.key);
+    const app = approved.has(s.key);
+    return (
+      `<div class="stage-box ${ok ? "passed" : ""}">` +
+      `<div class="stage-name">${s.label}</div>` +
+      `<div class="stage-meta">${ok ? (app ? "PASSED & APPROVED" : "PASSED") : "LOCKED / PENDING"}</div>` +
+      (ok && !app ? `<button class="btn small secondary" onclick="approveStage('${s.key}')">Approve Gate</button>` : "") +
+      `</div>`
+    );
+  }).join("");
 
-  document.getElementById('anchor-meta').textContent = `Verbatim Prose Anchor: ${d.prose_anchor_word_count || 0} / ${p.prose_anchor_words} words`;
-  document.getElementById('anchor-box').textContent = d.prose_anchor_preview || 'No committed beats yet.';
+  document.getElementById("beatCountLabel").textContent = String(beats.length);
+  const beatList = document.getElementById("beatList");
+  if (!beats.length) {
+    beatList.innerHTML = `<div style="font-size:13px;color:var(--muted);">Run Concept -> Outline -> Beat Plan to generate the beat schedule.</div>`;
+  } else {
+    beatList.innerHTML = beats.map(b => {
+      const sel = state.activeBeatIndex === b.beat_index ? "selected" : "";
+      const st = b.status === "committed" ? "ok" : (b.status === "failed" ? "bad" : "");
+      return (
+        `<div class="beat-row ${sel}" onclick="selectBeat(${b.beat_index})">` +
+        `<div><strong>#${b.beat_index}</strong> (Ch ${b.chapter_number}) ${escapeHtml(b.title)}</div>` +
+        `<div class="row"><span class="badge ${st}">${escapeHtml(b.status)}</span><span style="font-size:12px;">${b.word_count || 0}w</span></div>` +
+        `</div>`
+      );
+    }).join("");
+  }
 
-  document.getElementById('beats-body').innerHTML = activeBeats.length
-    ? activeBeats.map(b => `<tr>
-        <td>#${b.beat_index}${b.is_final ? ' ★' : ''}</td>
-        <td>${b.chapter_number}</td>
-        <td><strong>${esc(b.title)}</strong><div class="small">${esc(b.objective).slice(0,110)}</div></td>
-        <td><span class="badge ${b.status==='committed'?'ok':b.status==='failed'?'err':''}">${esc(b.status)}</span></td>
-        <td>${b.word_count}</td>
-        <td>${b.attempts}</td>
-        <td class="row">
-          <button class="secondary" onclick="viewBeat(${b.beat_index})">Read</button>
-          <button onclick="draftBeat(${b.beat_index})">Draft</button>
-        </td>
-      </tr>`).join('')
-    : '<tr><td colspan="7" class="small">Pass Concept → Outline → Beat Plan to generate 150–250 beats.</td></tr>';
-
-  const led = d.ledger || [];
-  document.getElementById('ledger-list').innerHTML = led.length
-    ? led.map(e => `<div style="margin-bottom:8px;border-bottom:1px solid var(--border);padding-bottom:6px">
-        <span class="badge">${esc(e.category)}</span> <strong>${esc(e.entry_key)}</strong> ${e.locked?'🔒':'(auto)'}
-        <button class="secondary" style="float:right;padding:2px 6px" onclick="delLedger('${esc(e.id)}')">×</button>
-        <div style="margin-top:3px">${esc(e.entry_value)}</div>
-        ${e.source_quote ? `<div class="small">Quote: "${esc(e.source_quote)}"</div>` : ''}
-      </div>`).join('')
-    : 'No locked ledger entries yet.';
-
-  const evs = d.events || [];
-  document.getElementById('events-list').innerHTML = evs.length
-    ? evs.map(e => `[${esc(e.stage)}#${e.ordinal}] ${esc(e.event)} | in:${String(e.input_digest).slice(0,8)} out:${String(e.output_digest).slice(0,8)}\\n  ${esc(e.detail)}`).join('\\n\\n')
-    : 'No gate receipts recorded yet.';
-
-  if (activeBeatIdx) viewBeat(activeBeatIdx);
-}
-
-function viewBeat(idx) {
-  activeBeatIdx = idx;
-  const b = activeBeats.find(x => x.beat_index === idx);
-  if (!b) return;
-  document.getElementById('reader-wrap').style.display = 'block';
-  document.getElementById('reader-title').textContent = `Beat #${b.beat_index} (Ch.${b.chapter_number}): ${b.title} — ${b.word_count} words (${b.status})`;
-  document.getElementById('reader-prose').textContent = b.prose || b.pending_prose || '(Not drafted yet.)';
-}
-
-async function saveSourceText() {
-  if (!activeProjectId) return;
-  const msg = document.getElementById('stage-msg');
-  try {
-    await api(`/api/v1/books/${activeProjectId}/source`, {
-      method: 'POST',
-      body: JSON.stringify({ source_text: document.getElementById('src-box').value }),
-    });
-    msg.textContent = 'Source updated. If content changed, stale gates were revoked automatically.';
-    await loadProject(activeProjectId);
-  } catch (e) { msg.textContent = 'Error: ' + e.message; }
-}
-
-async function runReadStage() {
-  if (!activeProjectId) return;
-  const msg = document.getElementById('stage-msg');
-  msg.textContent = 'Running chunked READ stage (~3,200-byte chunks with verbatim quote verification)…';
-  try {
-    const r = await api(`/api/v1/books/${activeProjectId}/stage/read`, { method:'POST', body:'{}' });
-    msg.textContent = `READ processed ${r.chunks_processed} chunk(s), locked ${r.facts_added} verbatim-quoted fact(s).`;
-    await loadProject(activeProjectId);
-  } catch (e) { msg.textContent = 'Blocked/Error: ' + e.message; }
-}
-
-async function runStage(stage) {
-  if (!activeProjectId) return;
-  const msg = document.getElementById('stage-msg');
-  msg.textContent = `Running stage gate "${stage}" via local Qwen…`;
-  try {
-    await api(`/api/v1/books/${activeProjectId}/stage/${stage}`, { method:'POST', body:'{}' });
-    msg.textContent = `Stage "${stage}" PASSED and recorded SHA-256 receipt.`;
-    await loadProject(activeProjectId);
-  } catch (e) { msg.textContent = 'Gate Blocked: ' + e.message; }
-}
-
-async function approveStage(stage) {
-  if (!activeProjectId) return;
-  await api(`/api/v1/books/${activeProjectId}/stage/${stage}/approve`, { method:'POST' });
-  await loadProject(activeProjectId);
-}
-
-async function draftBeat(idx) {
-  if (!activeProjectId) return;
-  const msg = document.getElementById('beats-msg');
-  msg.textContent = `Drafting Beat #${idx} (WRITE → pending_prose → REVIEW Anti-LLM Style Gate → COMMIT)…`;
-  try {
-    const r = await api(`/api/v1/books/${activeProjectId}/beats/${idx}/draft`, { method:'POST', body:'{}' });
-    msg.textContent = r.committed
-      ? `Beat #${idx} PASSED REVIEW (${r.word_count}w in ${r.attempts} try/tries) and committed!`
-      : `Beat #${idx} REJECTED: ${r.error}`;
-    activeBeatIdx = idx;
-    await loadProject(activeProjectId);
-  } catch (e) { msg.textContent = 'Blocked: ' + e.message; }
-}
-
-async function draftNextBeat(count) {
-  if (!activeProjectId) return;
-  const msg = document.getElementById('beats-msg');
-  msg.textContent = `Drafting next ${count} beat(s) through WALT controller + Anti-LLM Style Gate…`;
-  try {
-    const r = await api(`/api/v1/books/${activeProjectId}/beats/draft-next`, { method:'POST', body: JSON.stringify({ count }) });
-    const done = (r.drafted || []).filter(x => x.committed).length;
-    msg.textContent = `Committed ${done} of ${(r.drafted||[]).length} beat(s).`;
-    await loadProject(activeProjectId);
-  } catch (e) { msg.textContent = 'Blocked: ' + e.message; }
-}
-
-async function editActiveBeat() {
-  if (!activeProjectId || !activeBeatIdx) return;
-  const msg = document.getElementById('beats-msg');
-  msg.textContent = `Running gated EDIT pass on Beat #${activeBeatIdx}…`;
-  try {
-    const r = await api(`/api/v1/books/${activeProjectId}/beats/${activeBeatIdx}/edit`, { method:'POST', body:'{}' });
-    msg.textContent = r.committed ? `Beat #${activeBeatIdx} edit PASSED Style Gate (${r.word_count}w)!` : r.error;
-    await loadProject(activeProjectId);
-  } catch (e) { msg.textContent = 'Edit Blocked: ' + e.message; }
-}
-
-async function runContinuity() {
-  if (!activeProjectId) return;
-  const msg = document.getElementById('stage-msg');
-  msg.textContent = 'Running CONTINUITY audit against Locked Rolling State Ledger…';
-  try {
-    const r = await api(`/api/v1/books/${activeProjectId}/continuity`, { method:'POST', body:'{}' });
-    msg.textContent = r.passed ? `Continuity PASSED (${r.audited_beats} beats audited).` : `Continuity flagged conflicts — check Gate Receipts!`;
-    await loadProject(activeProjectId);
-  } catch (e) { msg.textContent = 'Continuity Blocked: ' + e.message; }
-}
-
-async function startAutopilot() {
-  if (!activeProjectId) return;
-  try {
-    await api(`/api/v1/books/${activeProjectId}/autopilot/start`, { method:'POST', body:'{}' });
-    await loadProject(activeProjectId);
-  } catch (e) { document.getElementById('stage-msg').textContent = 'Autopilot Blocked: ' + e.message; }
-}
-
-async function stopAutopilot() {
-  if (!activeProjectId) return;
-  await api(`/api/v1/books/${activeProjectId}/autopilot/stop`, { method:'POST' });
-  await loadProject(activeProjectId);
-}
-
-async function addLedger() {
-  if (!activeProjectId) return;
-  await api(`/api/v1/books/${activeProjectId}/ledger`, {
-    method: 'POST',
-    body: JSON.stringify({
-      category: document.getElementById('led-cat').value,
-      entry_key: document.getElementById('led-key').value.trim(),
-      entry_value: document.getElementById('led-val').value.trim(),
-      depends_on: document.getElementById('led-dep').value.trim(),
-      locked: true,
-    }),
-  });
-  document.getElementById('led-key').value = '';
-  document.getElementById('led-val').value = '';
-  document.getElementById('led-dep').value = '';
-  await loadProject(activeProjectId);
-}
-
-async function delLedger(eid) {
-  if (!activeProjectId) return;
-  await api(`/api/v1/books/${activeProjectId}/ledger/${eid}`, { method:'DELETE' });
-  await loadProject(activeProjectId);
-}
-
-function exportBook(fmt) {
-  if (!activeProjectId) return;
-  window.open(fmt === 'html' ? `/api/v1/books/${activeProjectId}/export.html` : `/api/v1/books/${activeProjectId}/export`, '_blank');
-}
-
-const QT_TOPICS = [
-  "How winter icebreakers keep Great Lakes shipping lanes open through February",
-  "How nineteenth-century Fresnel lenses kept lighthouse beams visible through coastal fog",
-  "The craft of building dry-stone farm walls that stand for a century without mortar",
-  "How small-town grain elevators shaped branch railroads across the upper Midwest",
-  "Why split white-cedar roof shingles outlast pine in wet northern lakeshore climates",
-  "How hand-forged cast-iron skillets build a polymer patina over decades of heat",
-  "How logging river drives moved white pine down Michigan rivers during the spring thaw"
-];
-function pickRandomTopic() {
-  document.getElementById('qt-topic').value = QT_TOPICS[Math.floor(Math.random() * QT_TOPICS.length)];
-}
-async function runQuickTest() {
-  const st = document.getElementById('qt-status');
-  const out = document.getElementById('qt-out');
-  const topic = document.getElementById('qt-topic').value.trim();
-  const minWords = Number(document.getElementById('qt-words').value || 500);
-  st.textContent = `Running local Qwen smoke test (min ${minWords} words + Anti-LLM Style Gate)...`;
-  try {
-    const r = await api('/api/v1/controller/quick-test', {
-      method: 'POST',
-      body: JSON.stringify({ topic: topic || null, min_words: minWords }),
-    });
-    if (r.topic) document.getElementById('qt-topic').value = r.topic;
-    st.textContent = r.passed
-      ? `PASSED Style Gate — ${r.word_count} words in ${r.attempts} attempt(s) via ${r.model}`
-      : `REJECTED after ${r.attempts} attempt(s): ${r.error || 'Style Gate violation'}`;
-    out.textContent = r.prose || '(empty response)';
-  } catch (e) {
-    st.textContent = 'Blocked/Error: ' + e.message;
+  state._beatsMap = {};
+  beats.forEach(b => { state._beatsMap[b.beat_index] = b; });
+  if (state.activeBeatIndex && state._beatsMap[state.activeBeatIndex]) {
+    showBeatDetail(state._beatsMap[state.activeBeatIndex]);
   }
 }
 
-loadStatusAndConfig().then(loadProjects);
+function selectBeat(idx) {
+  state.activeBeatIndex = idx;
+  const b = state._beatsMap && state._beatsMap[idx];
+  if (b) showBeatDetail(b);
+  document.querySelectorAll(".beat-row").forEach(el => el.classList.remove("selected"));
+  loadSelectedBook();
+}
+
+function showBeatDetail(b) {
+  document.getElementById("beatInspectorTitle").textContent = `Beat #${b.beat_index}: ${b.title}`;
+  document.getElementById("beatInspectorMeta").textContent =
+    `Chapter ${b.chapter_number} · Status: ${b.status} · Words: ${b.word_count || 0} · Objective: ${b.objective}`;
+  document.getElementById("beatProseEditor").value = b.prose || b.pending_prose || "";
+}
+
+async function deleteSelectedBook() {
+  if (!state.activeBook) return;
+  const pid = state.activeBook.id;
+  if (state.deleteArmedId !== pid) {
+    state.deleteArmedId = pid;
+    document.getElementById("btnDeleteBook").textContent = "Confirm Delete?";
+    showToast(`Click "Confirm Delete?" again to permanently delete "${state.activeBook.title}".`);
+    return;
+  }
+  try {
+    await api(`/api/v1/books/${encodeURIComponent(pid)}`, { method: "DELETE" });
+    showToast(`Deleted book "${state.activeBook.title}".`);
+    state.activeBook = null;
+    state.activeBeatIndex = null;
+    state.deleteArmedId = null;
+    await loadBooks();
+  } catch (err) {
+    showToast("Delete failed: " + err.message, true);
+  }
+}
+
+async function saveBookVoice() {
+  if (!state.activeBook) return;
+  try {
+    await api(`/api/v1/books/${encodeURIComponent(state.activeBook.id)}/voice`, {
+      method: "POST",
+      body: JSON.stringify({ voice_sample: document.getElementById("bookVoiceSample").value }),
+    });
+    showToast("Per-book voice sample saved.");
+    await loadSelectedBook();
+  } catch (err) {
+    showToast("Save book voice failed: " + err.message, true);
+  }
+}
+
+async function runStage(stagePath) {
+  if (!state.activeBook) return;
+  showToast(`Running stage: ${stagePath}...`);
+  try {
+    await api(`/api/v1/books/${encodeURIComponent(state.activeBook.id)}/stage/${stagePath}`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    showToast(`Stage "${stagePath}" completed.`);
+    await loadSelectedBook();
+  } catch (err) {
+    showToast(`Stage "${stagePath}" failed: ${err.message}`, true);
+  }
+}
+
+async function approveStage(stageName) {
+  if (!state.activeBook) return;
+  try {
+    await api(`/api/v1/books/${encodeURIComponent(state.activeBook.id)}/stage/${encodeURIComponent(stageName)}/approve`, {
+      method: "POST",
+    });
+    showToast(`Stage "${stageName}" approved.`);
+    await loadSelectedBook();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+async function draftNextBeat() {
+  if (!state.activeBook) return;
+  showToast("Drafting next pending beat through Anti-LLM Style Gate...");
+  try {
+    const res = await api(`/api/v1/books/${encodeURIComponent(state.activeBook.id)}/beats/draft-next`, {
+      method: "POST",
+      body: JSON.stringify({ count: 1 }),
+    });
+    const first = (res.drafted || [])[0];
+    if (first && first.sentence_review) {
+      renderRewriteDiffs("beatRewrites", first.sentence_review.rewrites);
+    }
+    showToast(res.ok ? "Beat drafted and committed." : "Beat rejected by Anti-LLM Style Gate.");
+    await loadSelectedBook();
+  } catch (err) {
+    showToast("Draft failed: " + err.message, true);
+  }
+}
+
+async function draftSelectedBeat() {
+  if (!state.activeBook || !state.activeBeatIndex) {
+    showToast("Select a beat first.", true);
+    return;
+  }
+  showToast(`Drafting Beat #${state.activeBeatIndex}...`);
+  try {
+    const res = await api(`/api/v1/books/${encodeURIComponent(state.activeBook.id)}/beats/${state.activeBeatIndex}/draft`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    if (res.sentence_review) renderRewriteDiffs("beatRewrites", res.sentence_review.rewrites);
+    showToast(res.committed ? `Beat #${state.activeBeatIndex} committed (${res.word_count}w).` : (res.error || "Beat rejected."), !res.committed);
+    await loadSelectedBook();
+  } catch (err) {
+    showToast("Draft beat failed: " + err.message, true);
+  }
+}
+
+async function aiEditSelectedBeat() {
+  if (!state.activeBook || !state.activeBeatIndex) return;
+  showToast(`Running Qwen Edit on Beat #${state.activeBeatIndex}...`);
+  try {
+    const res = await api(`/api/v1/books/${encodeURIComponent(state.activeBook.id)}/beats/${state.activeBeatIndex}/edit`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    showToast(res.committed ? `Beat #${state.activeBeatIndex} edited & verified.` : "Edit rejected by Anti-LLM Style Gate.", !res.committed);
+    await loadSelectedBook();
+  } catch (err) {
+    showToast("Qwen edit failed: " + err.message, true);
+  }
+}
+
+async function saveManualBeat() {
+  if (!state.activeBook || !state.activeBeatIndex) return;
+  try {
+    await api(`/api/v1/books/${encodeURIComponent(state.activeBook.id)}/beats/${state.activeBeatIndex}`, {
+      method: "PUT",
+      body: JSON.stringify({ prose: document.getElementById("beatProseEditor").value, reset_to_pending: false }),
+    });
+    showToast(`Manual prose saved for Beat #${state.activeBeatIndex}.`);
+    await loadSelectedBook();
+  } catch (err) {
+    showToast("Manual save failed: " + err.message, true);
+  }
+}
+
+async function resetSelectedBeat() {
+  if (!state.activeBook || !state.activeBeatIndex) return;
+  try {
+    await api(`/api/v1/books/${encodeURIComponent(state.activeBook.id)}/beats/${state.activeBeatIndex}`, {
+      method: "PUT",
+      body: JSON.stringify({ prose: "", reset_to_pending: true }),
+    });
+    showToast(`Beat #${state.activeBeatIndex} reset to pending.`);
+    await loadSelectedBook();
+  } catch (err) {
+    showToast("Reset beat failed: " + err.message, true);
+  }
+}
+
+async function runContinuity() {
+  if (!state.activeBook) return;
+  showToast("Running Continuity Audit...");
+  try {
+    const res = await api(`/api/v1/books/${encodeURIComponent(state.activeBook.id)}/continuity`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    showToast(res.passed ? "Continuity audit PASSED." : "Continuity conflicts found — check Receipts.", !res.passed);
+    await loadSelectedBook();
+  } catch (err) {
+    showToast("Continuity failed: " + err.message, true);
+  }
+}
+
+async function startAutopilot() {
+  if (!state.activeBook) return;
+  try {
+    await api(`/api/v1/books/${encodeURIComponent(state.activeBook.id)}/autopilot/start`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    showToast("Overnight Autopilot started (crash-safe SQLite WAL checkpoints active).");
+    await loadSelectedBook();
+    await loadStatus();
+  } catch (err) {
+    showToast("Autopilot start failed: " + err.message, true);
+  }
+}
+
+async function stopAutopilot() {
+  if (!state.activeBook) return;
+  try {
+    await api(`/api/v1/books/${encodeURIComponent(state.activeBook.id)}/autopilot/stop`, { method: "POST" });
+    showToast("Overnight Autopilot stopped.");
+    await loadSelectedBook();
+    await loadStatus();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+/* LEDGER */
+async function loadLedger() {
+  const body = document.getElementById("ledgerBody");
+  if (!state.activeBook) {
+    body.innerHTML = `<tr><td colspan="6">Select a book in the Book Pipeline tab first.</td></tr>`;
+    return;
+  }
+  try {
+    const res = await api(`/api/v1/books/${encodeURIComponent(state.activeBook.id)}/ledger`);
+    const rows = res.entries || [];
+    if (!rows.length) {
+      body.innerHTML = `<tr><td colspan="6">No locked canon entries yet for "${escapeHtml(state.activeBook.title)}".</td></tr>`;
+      return;
+    }
+    body.innerHTML = rows.map(e =>
+      `<tr>` +
+      `<td><span class="badge">${escapeHtml(e.category)}</span></td>` +
+      `<td><strong>${escapeHtml(e.entry_key)}</strong></td>` +
+      `<td>${escapeHtml(e.entry_value)}</td>` +
+      `<td>${e.introduced_at_beat || 0}</td>` +
+      `<td>${e.locked ? "LOCKED" : "open"}</td>` +
+      `<td><button class="btn danger small" onclick="deleteLedgerEntry('${escapeHtml(e.id)}')">Delete</button></td>` +
+      `</tr>`
+    ).join("");
+  } catch (err) {
+    showToast("Ledger load failed: " + err.message, true);
+  }
+}
+
+async function addLedgerEntry() {
+  if (!state.activeBook) {
+    showToast("Select a book project first.", true);
+    return;
+  }
+  const entry_key = document.getElementById("ledKey").value.trim();
+  const entry_value = document.getElementById("ledVal").value.trim();
+  if (!entry_key || !entry_value) {
+    showToast("Key and Value are required.", true);
+    return;
+  }
+  try {
+    await api(`/api/v1/books/${encodeURIComponent(state.activeBook.id)}/ledger`, {
+      method: "POST",
+      body: JSON.stringify({
+        category: document.getElementById("ledCat").value,
+        entry_key,
+        entry_value,
+        locked: true,
+      }),
+    });
+    document.getElementById("ledKey").value = "";
+    document.getElementById("ledVal").value = "";
+    showToast("Canon entry locked into SQLite Rolling State Ledger.");
+    await loadLedger();
+  } catch (err) {
+    showToast("Add ledger entry failed: " + err.message, true);
+  }
+}
+
+async function deleteLedgerEntry(entryId) {
+  if (!state.activeBook) return;
+  try {
+    await api(`/api/v1/books/${encodeURIComponent(state.activeBook.id)}/ledger/${encodeURIComponent(entryId)}`, {
+      method: "DELETE",
+    });
+    await loadLedger();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+/* RECEIPTS */
+async function loadReceipts() {
+  try {
+    const res = await api("/api/v1/controller/events?limit=60");
+    const events = res.events || [];
+    const body = document.getElementById("receiptsBody");
+    if (!events.length) {
+      body.innerHTML = `<tr><td colspan="5">No SHA-256 gate receipts recorded yet.</td></tr>`;
+      return;
+    }
+    body.innerHTML = events.map(ev => {
+      const ok = ["final_accepted", "sentence_review_applied", "controller_auto_resume"].includes(ev.event);
+      const bad = ["review_rejected", "clearance_rejected", "edit_rejected"].includes(ev.event);
+      return (
+        `<tr>` +
+        `<td>${escapeHtml((ev.created_at || "").slice(0, 19).replace("T", " "))}</td>` +
+        `<td><span class="badge">${escapeHtml(ev.stage)}</span></td>` +
+        `<td><span class="badge ${ok ? "ok" : (bad ? "bad" : "")}">${escapeHtml(ev.event)}</span></td>` +
+        `<td>${escapeHtml(ev.detail || "")}</td>` +
+        `<td style="font-family:monospace;font-size:11px;">${escapeHtml((ev.output_sha256 || ev.input_sha256 || "").slice(0, 14))}</td>` +
+        `</tr>`
+      );
+    }).join("");
+  } catch (err) {
+    showToast("Receipts load failed: " + err.message, true);
+  }
+}
+
+async function refreshAll() {
+  await Promise.all([loadStatus(), loadConfigForm(), loadBooks(), loadReceipts()]);
+}
+
+refreshAll();
+setInterval(loadStatus, 2500);
 </script>
 </body>
-</html>"""
+</html>
+"""
 
 
-@router.get("/studio", response_class=HTMLResponse)
-async def qwen_book_studio_page() -> HTMLResponse:
+@router.get("/studio", response_class=HTMLResponse, include_in_schema=False)
+async def studio_home() -> HTMLResponse:
     return HTMLResponse(STUDIO_HTML)

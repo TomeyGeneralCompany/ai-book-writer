@@ -54,7 +54,7 @@ DEFAULT_CONTROLLER_CONFIG: Dict[str, Any] = {
     "max_rpm": 20,
     "max_steps_per_session": 600,
     "max_session_tokens": 1_500_000,
-    "request_timeout_s": 300.0,
+    "request_timeout_s": 900.0,
     "strip_think_tags": True,
     "allow_custom_qwen_tag": True,
     "allow_remote_host": False,
@@ -78,6 +78,8 @@ DEFAULT_CONTROLLER_CONFIG: Dict[str, Any] = {
     "ban_narrative_bullets": True,
     "ban_nonfinal_wrapup": True,
     "ban_meta_preamble": True,
+    "sentence_review_enabled": True,
+    "voice_sample": "",
 }
 
 SCHEMA_SQL = """
@@ -92,6 +94,7 @@ CREATE TABLE IF NOT EXISTS book_projects (
     title TEXT NOT NULL,
     brief TEXT NOT NULL,
     style_guide TEXT NOT NULL DEFAULT '',
+    voice_sample TEXT NOT NULL DEFAULT '',
     genre TEXT NOT NULL DEFAULT '',
     source_text TEXT NOT NULL DEFAULT '',
     source_digest TEXT NOT NULL DEFAULT '',
@@ -230,6 +233,7 @@ class BookLedgerStore:
             # Safe additive migrations for existing SQLite files
             proj_cols = {r["name"] for r in conn.execute("PRAGMA table_info(book_projects)")}
             for col, ddl in (
+                ("voice_sample", "TEXT NOT NULL DEFAULT ''"),
                 ("source_text", "TEXT NOT NULL DEFAULT ''"),
                 ("source_digest", "TEXT NOT NULL DEFAULT ''"),
                 ("read_cursor", "INTEGER NOT NULL DEFAULT 0"),
@@ -470,6 +474,7 @@ class BookLedgerStore:
         title: str,
         brief: str,
         style_guide: str = "",
+        voice_sample: str = "",
         genre: str = "",
         source_text: str = "",
         target_beats: int = 180,
@@ -479,9 +484,9 @@ class BookLedgerStore:
     ) -> Dict[str, Any]:
         pid = str(uuid.uuid4())
         now = _now()
-        tb = max(150, min(250, int(target_beats)))
-        mw = max(700, min(1000, int(min_words)))
-        tw = max(mw, min(1000, int(target_words)))
+        tb = max(8, min(300, int(target_beats)))
+        mw = max(100, min(1000, int(min_words)))
+        tw = max(mw, min(1200, int(target_words)))
         pa = max(500, min(3000, int(prose_anchor_words)))
         src_digest = compute_source_digest(brief, style_guide, source_text)
         conn = self._connect()
@@ -489,17 +494,18 @@ class BookLedgerStore:
             conn.execute(
                 """
                 INSERT INTO book_projects (
-                    id, title, brief, style_guide, genre, source_text, source_digest,
+                    id, title, brief, style_guide, voice_sample, genre, source_text, source_digest,
                     read_cursor, notes_json, target_beats, min_words, target_words,
                     prose_anchor_words, passed_gates_json, approved_gates_json,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, '[]', ?, ?, ?, ?, '[]', '[]', ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, '[]', ?, ?, ?, ?, '[]', '[]', ?, ?)
                 """,
                 (
                     pid,
                     title.strip(),
                     brief.strip(),
                     style_guide.strip(),
+                    voice_sample.strip()[:3000],
                     genre.strip(),
                     source_text.strip(),
                     src_digest,
@@ -1158,6 +1164,106 @@ class BookLedgerStore:
                     parts.append(f"<p>{html_lib.escape(p)}</p>")
         parts.append("</body></html>")
         return "\n".join(parts)
+
+
+    def delete_project(self, project_id: str) -> bool:
+        conn = self._connect()
+        try:
+            cur = conn.execute("DELETE FROM book_projects WHERE id = ?", (project_id,))
+            conn.commit()
+            return cur.rowcount > 0
+        finally:
+            if self._mem_conn is None:
+                conn.close()
+
+    def update_project_voice(self, project_id: str, voice_sample: str) -> Dict[str, Any]:
+        conn = self._connect()
+        try:
+            conn.execute(
+                "UPDATE book_projects SET voice_sample = ?, updated_at = ? WHERE id = ?",
+                ((voice_sample or "").strip()[:3000], _now(), project_id),
+            )
+            conn.commit()
+        finally:
+            if self._mem_conn is None:
+                conn.close()
+        proj = self.get_project(project_id)
+        if not proj:
+            raise ValueError(f"Unknown project_id: {project_id}")
+        return proj
+
+    def list_autopilot_enabled_projects(self) -> List[Dict[str, Any]]:
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT * FROM book_projects WHERE autopilot_enabled = 1 ORDER BY updated_at DESC"
+            ).fetchall()
+            return [self._hydrate_project(r) for r in rows]
+        finally:
+            if self._mem_conn is None:
+                conn.close()
+
+    def manual_update_beat(
+        self,
+        project_id: str,
+        beat_index: int,
+        *,
+        prose: Optional[str] = None,
+        reset_to_pending: bool = False,
+    ) -> Dict[str, Any]:
+        beat = self.get_beat(project_id, beat_index)
+        if not beat:
+            raise ValueError(f"Beat #{beat_index} not found")
+        now = _now()
+        conn = self._connect()
+        try:
+            if reset_to_pending:
+                conn.execute(
+                    """
+                    UPDATE book_beats
+                    SET status = 'pending', pending_prose = '', prose = '', word_count = 0,
+                        attempts = 0, review_feedback = '', lint_report_json = '{}', updated_at = ?
+                    WHERE project_id = ? AND beat_index = ?
+                    """,
+                    (now, project_id, int(beat_index)),
+                )
+            elif prose is not None:
+                cleaned = prose.strip()
+                wc = count_words(cleaned)
+                new_status = "committed" if cleaned else "pending"
+                conn.execute(
+                    """
+                    UPDATE book_beats
+                    SET status = ?, pending_prose = '', prose = ?, word_count = ?,
+                        review_feedback = '', updated_at = ?
+                    WHERE project_id = ? AND beat_index = ?
+                    """,
+                    (new_status, cleaned, wc, now, project_id, int(beat_index)),
+                )
+            conn.execute("UPDATE book_projects SET updated_at = ? WHERE id = ?", (now, project_id))
+            conn.commit()
+        finally:
+            if self._mem_conn is None:
+                conn.close()
+        return self.get_beat(project_id, beat_index)  # type: ignore[return-value]
+
+    def get_latest_clearance_receipt(self) -> Dict[str, Any]:
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT * FROM qwen_controller_events WHERE stage = 'QUICK_TEST' ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            if not row:
+                return {"passed": False, "status": "NOT_RUN", "event": None, "detail": "", "created_at": None}
+            rec = dict(row)
+            ev = str(rec.get("event") or "")
+            passed = ev == "final_accepted"
+            rec["passed"] = passed
+            rec["status"] = "PASSED" if passed else "REJECTED"
+            return rec
+        finally:
+            if self._mem_conn is None:
+                conn.close()
 
 
 book_ledger = BookLedgerStore()
