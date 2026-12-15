@@ -26,6 +26,7 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional
 
+from .genre_modules import DEFAULT_BOOK_CATEGORY, DEFAULT_GENRE_MODULE, resolve_genre_module
 from .style_gate import count_words
 
 DEFAULT_DB_PATH = Path(
@@ -95,6 +96,8 @@ CREATE TABLE IF NOT EXISTS book_projects (
     brief TEXT NOT NULL,
     style_guide TEXT NOT NULL DEFAULT '',
     voice_sample TEXT NOT NULL DEFAULT '',
+    book_category TEXT NOT NULL DEFAULT 'nonfiction',
+    genre_module TEXT NOT NULL DEFAULT 'economics_political_economy',
     genre TEXT NOT NULL DEFAULT '',
     source_text TEXT NOT NULL DEFAULT '',
     source_digest TEXT NOT NULL DEFAULT '',
@@ -234,6 +237,8 @@ class BookLedgerStore:
             proj_cols = {r["name"] for r in conn.execute("PRAGMA table_info(book_projects)")}
             for col, ddl in (
                 ("voice_sample", "TEXT NOT NULL DEFAULT ''"),
+                ("book_category", "TEXT NOT NULL DEFAULT 'nonfiction'"),
+                ("genre_module", "TEXT NOT NULL DEFAULT 'economics_political_economy'"),
                 ("source_text", "TEXT NOT NULL DEFAULT ''"),
                 ("source_digest", "TEXT NOT NULL DEFAULT ''"),
                 ("read_cursor", "INTEGER NOT NULL DEFAULT 0"),
@@ -475,6 +480,8 @@ class BookLedgerStore:
         brief: str,
         style_guide: str = "",
         voice_sample: str = "",
+        book_category: Optional[str] = None,
+        genre_module: Optional[str] = None,
         genre: str = "",
         source_text: str = "",
         target_beats: int = 180,
@@ -484,6 +491,11 @@ class BookLedgerStore:
     ) -> Dict[str, Any]:
         pid = str(uuid.uuid4())
         now = _now()
+        mod = resolve_genre_module(
+            book_category or DEFAULT_BOOK_CATEGORY,
+            genre_module,
+            strict=bool(book_category or genre_module),
+        )
         tb = max(8, min(300, int(target_beats)))
         mw = max(100, min(1000, int(min_words)))
         tw = max(mw, min(1200, int(target_words)))
@@ -494,11 +506,12 @@ class BookLedgerStore:
             conn.execute(
                 """
                 INSERT INTO book_projects (
-                    id, title, brief, style_guide, voice_sample, genre, source_text, source_digest,
+                    id, title, brief, style_guide, voice_sample, book_category, genre_module, genre,
+                    source_text, source_digest,
                     read_cursor, notes_json, target_beats, min_words, target_words,
                     prose_anchor_words, passed_gates_json, approved_gates_json,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, '[]', ?, ?, ?, ?, '[]', '[]', ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '[]', ?, ?, ?, ?, '[]', '[]', ?, ?)
                 """,
                 (
                     pid,
@@ -506,7 +519,9 @@ class BookLedgerStore:
                     brief.strip(),
                     style_guide.strip(),
                     voice_sample.strip()[:3000],
-                    genre.strip(),
+                    mod.category,
+                    mod.id,
+                    mod.label,
                     source_text.strip(),
                     src_digest,
                     tb,
@@ -652,6 +667,15 @@ class BookLedgerStore:
         d["notes"] = json.loads(d.get("notes_json") or "[]")
         d["autopilot_enabled"] = bool(d.get("autopilot_enabled", 0))
         d["source_bytes"] = len((d.get("source_text") or "").encode("utf-8"))
+        mod = resolve_genre_module(
+            d.get("book_category") or DEFAULT_BOOK_CATEGORY,
+            d.get("genre_module") or DEFAULT_GENRE_MODULE,
+            strict=False,
+        )
+        d["book_category"] = mod.category
+        d["genre_module"] = mod.id
+        d["genre"] = mod.label
+        d["module_spec"] = mod.to_dict()
         return d
 
     def mark_gate_passed(
@@ -1182,6 +1206,29 @@ class BookLedgerStore:
             conn.execute(
                 "UPDATE book_projects SET voice_sample = ?, updated_at = ? WHERE id = ?",
                 ((voice_sample or "").strip()[:3000], _now(), project_id),
+            )
+            conn.commit()
+        finally:
+            if self._mem_conn is None:
+                conn.close()
+        proj = self.get_project(project_id)
+        if not proj:
+            raise ValueError(f"Unknown project_id: {project_id}")
+        return proj
+
+    def update_project_module(
+        self,
+        project_id: str,
+        *,
+        book_category: str,
+        genre_module: str,
+    ) -> Dict[str, Any]:
+        mod = resolve_genre_module(book_category, genre_module, strict=True)
+        conn = self._connect()
+        try:
+            conn.execute(
+                "UPDATE book_projects SET book_category = ?, genre_module = ?, genre = ?, updated_at = ? WHERE id = ?",
+                (mod.category, mod.id, mod.label, _now(), project_id),
             )
             conn.commit()
         finally:

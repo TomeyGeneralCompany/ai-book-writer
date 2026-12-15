@@ -508,6 +508,46 @@ STUDIO_HTML = r"""<!DOCTYPE html>
       border: 2px solid #ffffff;
     }
 
+    .cat-flip {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+    }
+    .cat-flip.triple {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    .cat-btn {
+      background: var(--teal-input);
+      color: #ffffff;
+      border: 1.5px solid rgba(255, 255, 255, 0.7);
+      border-radius: 7px;
+      padding: 9px 10px;
+      font-size: 13px;
+      font-weight: 800;
+      letter-spacing: 0.5px;
+      text-transform: uppercase;
+      cursor: pointer;
+      transition: background 0.12s ease, box-shadow 0.12s ease;
+    }
+    .cat-btn:hover { background: var(--teal-console); }
+    .cat-btn.active {
+      background: var(--crimson);
+      border-color: #ffffff;
+      box-shadow: 0 0 0 1.5px #ffffff inset;
+    }
+    .module-spec-box {
+      background: var(--teal-console);
+      border: 1.5px solid rgba(255, 255, 255, 0.7);
+      border-radius: 8px;
+      padding: 12px 14px;
+      font-size: 12.5px;
+      line-height: 1.5;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .module-spec-box strong { text-transform: uppercase; letter-spacing: 0.3px; }
+
     @media (max-width: 980px) {
       .shell { grid-template-columns: 1fr; }
       .hero-titles strong { font-size: 40px; }
@@ -592,6 +632,22 @@ STUDIO_HTML = r"""<!DOCTYPE html>
                 <input id="qtMinWords" type="number" min="200" max="1200" value="500" />
               </label>
             </div>
+            <div class="grid-2">
+              <div class="field">
+                <span>Optional Writing Module Lock</span>
+                <div class="cat-flip triple">
+                  <button type="button" id="qtCatNone" class="cat-btn active" onclick="setQtCategory('')">General</button>
+                  <button type="button" id="qtCatFiction" class="cat-btn" onclick="setQtCategory('fiction')">Fiction</button>
+                  <button type="button" id="qtCatNonfiction" class="cat-btn" onclick="setQtCategory('nonfiction')">Nonfiction</button>
+                </div>
+              </div>
+              <label class="field">
+                <span>Locked Subgenre Module (No Free-Text)</span>
+                <select id="qtModuleSelect" disabled>
+                  <option value="">(General Clearance Mode — No Module Filter)</option>
+                </select>
+              </label>
+            </div>
             <div class="row">
               <button id="btnClearCustom" class="btn secondary" onclick="runClearanceTest(null, false)">Run Custom Clearance Test</button>
               <button class="btn secondary" onclick="pickRandomTopic()">Roll Random Topic</button>
@@ -622,20 +678,30 @@ STUDIO_HTML = r"""<!DOCTYPE html>
             <button class="btn" onclick="createBookProject()">Create Book Project</button>
           </div>
 
-          <div class="grid-4">
-            <label class="field" style="grid-column: span 2;">
+          <div class="grid-2">
+            <label class="field">
               <span>Book Title</span>
               <input id="newTitle" type="text" placeholder="e.g., Iron Over Huron" />
             </label>
+            <div class="field">
+              <span>Broad Category (Flip Module &mdash; Selection Required)</span>
+              <div class="cat-flip">
+                <button type="button" id="newCatFiction" class="cat-btn" onclick="setNewCategory('fiction')">Fiction</button>
+                <button type="button" id="newCatNonfiction" class="cat-btn active" onclick="setNewCategory('nonfiction')">Nonfiction</button>
+              </div>
+            </div>
+          </div>
+          <div class="grid-2">
             <label class="field">
-              <span>Genre</span>
-              <input id="newGenre" type="text" value="Non-fiction" />
+              <span>Locked Subgenre Writing Module (No Free-Text Typing)</span>
+              <select id="newModuleSelect" onchange="onNewModuleChange(true)"></select>
             </label>
             <label class="field">
               <span>Target Beats (8 &ndash; 300)</span>
               <input id="newTargetBeats" type="number" min="8" max="300" value="180" />
             </label>
           </div>
+          <div id="newModuleSpec" class="module-spec-box">Loading locked module constraints...</div>
           <div class="grid-4">
             <label class="field">
               <span>Min Words / Beat (100 &ndash; 1,000)</span>
@@ -704,6 +770,27 @@ STUDIO_HTML = r"""<!DOCTYPE html>
                 <button class="btn small" onclick="draftNextBeat()">Draft Next Beat</button>
                 <button class="btn secondary small" onclick="runContinuity()">Run Continuity Audit</button>
               </div>
+            </div>
+
+            <div class="subcard">
+              <div class="row" style="justify-content:space-between;">
+                <h3>Locked Writing Module &amp; Controller Constraints</h3>
+                <button class="btn small" onclick="saveBookModule()">Save Locked Module</button>
+              </div>
+              <div class="grid-2">
+                <div class="field">
+                  <span>Broad Category</span>
+                  <div class="cat-flip">
+                    <button type="button" id="bookCatFiction" class="cat-btn" onclick="setBookCategory('fiction')">Fiction</button>
+                    <button type="button" id="bookCatNonfiction" class="cat-btn active" onclick="setBookCategory('nonfiction')">Nonfiction</button>
+                  </div>
+                </div>
+                <label class="field">
+                  <span>Locked Subgenre Module</span>
+                  <select id="bookModuleSelect" onchange="renderBookModulePreview()"></select>
+                </label>
+              </div>
+              <div id="bookModuleSpec" class="module-spec-box"></div>
             </div>
 
             <div class="subcard">
@@ -920,6 +1007,10 @@ const state = {
   status: null,
   ollamaReachable: null,
   installedModelsCount: 0,
+  modules: { fiction: [], nonfiction: [], default_category: "nonfiction", default_module: "economics_political_economy" },
+  newCategory: "nonfiction",
+  bookCategory: "nonfiction",
+  qtCategory: "",
   books: [],
   activeBook: null,
   activeBeatIndex: null,
@@ -1154,12 +1245,112 @@ async function pickRandomTopic() {
   }
 }
 
+function getModuleById(cat, id) {
+  const list = (state.modules && state.modules[cat]) || [];
+  return list.find(m => m.id === id) || list[0] || null;
+}
+
+function renderModuleSpecHtml(mod) {
+  if (!mod) return "Select a locked Fiction or Nonfiction writing module.";
+  const bullets = mod.ban_narrative_bullets ? "Bullets BANNED (continuous prose)" : "Procedural step lists allowed";
+  return (
+    `<div><strong>Locked Profile:</strong> ${escapeHtml(mod.category.toUpperCase())} &rarr; ${escapeHtml(mod.label)} ` +
+    `<span class="badge">${mod.default_target_beats} beats · ${mod.default_min_words}-${mod.default_target_words}w</span></div>` +
+    `<div><strong>Register Mandate:</strong> ${escapeHtml(mod.register_directive)}</div>` +
+    `<div><strong>Anti-Drift Guardrails:</strong> ${escapeHtml(mod.anti_drift_rules)}</div>` +
+    `<div><strong>Style Gate Filter:</strong> ${escapeHtml(bullets)} &middot; <strong>Ledger Focus:</strong> ${escapeHtml((mod.ledger_priority || []).join(", "))}</div>`
+  );
+}
+
+function populateModuleDropdown(selectId, cat, selectedId) {
+  const sel = document.getElementById(selectId);
+  if (!sel) return null;
+  const list = (state.modules && state.modules[cat]) || [];
+  sel.innerHTML = list.map(m =>
+    `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label)} — ${escapeHtml(m.description)}</option>`
+  ).join("");
+  if (selectedId && list.some(m => m.id === selectedId)) {
+    sel.value = selectedId;
+  } else if (list.length) {
+    sel.value = list[0].id;
+  }
+  return getModuleById(cat, sel.value);
+}
+
+function setNewCategory(cat, preferredModuleId = null, applyDefaults = true) {
+  state.newCategory = cat === "fiction" ? "fiction" : "nonfiction";
+  document.getElementById("newCatFiction").classList.toggle("active", state.newCategory === "fiction");
+  document.getElementById("newCatNonfiction").classList.toggle("active", state.newCategory === "nonfiction");
+  populateModuleDropdown("newModuleSelect", state.newCategory, preferredModuleId);
+  onNewModuleChange(applyDefaults);
+}
+
+function onNewModuleChange(applyDefaults = false) {
+  const sel = document.getElementById("newModuleSelect");
+  const mod = getModuleById(state.newCategory, sel ? sel.value : "");
+  const box = document.getElementById("newModuleSpec");
+  if (box) box.innerHTML = renderModuleSpecHtml(mod);
+  if (applyDefaults && mod) {
+    document.getElementById("newTargetBeats").value = mod.default_target_beats;
+    document.getElementById("newMinWords").value = mod.default_min_words;
+    document.getElementById("newTargetWords").value = mod.default_target_words;
+  }
+}
+
+function setBookCategory(cat, preferredModuleId = null) {
+  state.bookCategory = cat === "fiction" ? "fiction" : "nonfiction";
+  document.getElementById("bookCatFiction").classList.toggle("active", state.bookCategory === "fiction");
+  document.getElementById("bookCatNonfiction").classList.toggle("active", state.bookCategory === "nonfiction");
+  populateModuleDropdown("bookModuleSelect", state.bookCategory, preferredModuleId);
+  renderBookModulePreview();
+}
+
+function renderBookModulePreview() {
+  const sel = document.getElementById("bookModuleSelect");
+  const mod = getModuleById(state.bookCategory, sel ? sel.value : "");
+  const box = document.getElementById("bookModuleSpec");
+  if (box) box.innerHTML = renderModuleSpecHtml(mod);
+}
+
+function setQtCategory(cat) {
+  state.qtCategory = (cat === "fiction" || cat === "nonfiction") ? cat : "";
+  document.getElementById("qtCatNone").classList.toggle("active", state.qtCategory === "");
+  document.getElementById("qtCatFiction").classList.toggle("active", state.qtCategory === "fiction");
+  document.getElementById("qtCatNonfiction").classList.toggle("active", state.qtCategory === "nonfiction");
+  const sel = document.getElementById("qtModuleSelect");
+  if (!state.qtCategory) {
+    sel.disabled = true;
+    sel.innerHTML = `<option value="">(General Clearance Mode — No Module Filter)</option>`;
+  } else {
+    sel.disabled = false;
+    populateModuleDropdown("qtModuleSelect", state.qtCategory, null);
+  }
+}
+
+async function loadModules() {
+  try {
+    const res = await api("/api/v1/controller/modules");
+    state.modules = res;
+    setNewCategory(res.default_category || "nonfiction", res.default_module || null, false);
+    if (state.activeBook) {
+      setBookCategory(state.activeBook.book_category || "nonfiction", state.activeBook.genre_module || null);
+    } else {
+      setBookCategory(res.default_category || "nonfiction", res.default_module || null);
+    }
+    setQtCategory(state.qtCategory);
+  } catch (err) {
+    showToast("Failed to load writing modules: " + err.message, true);
+  }
+}
+
 async function runClearanceTest(presetWords, forceRandom) {
   const topicInput = document.getElementById("qtTopic");
   const minInput = document.getElementById("qtMinWords");
   if (presetWords) minInput.value = presetWords;
   const minWords = Number(minInput.value || 500);
   const topic = forceRandom ? null : (topicInput.value.trim() || null);
+  const qtCat = state.qtCategory || null;
+  const qtMod = qtCat ? (document.getElementById("qtModuleSelect").value || null) : null;
 
   const btns = ["btnClear500", "btnClear1000", "btnClearCustom"].map(id => document.getElementById(id));
   btns.forEach(b => b.disabled = true);
@@ -1173,7 +1364,7 @@ async function runClearanceTest(presetWords, forceRandom) {
   try {
     const res = await api("/api/v1/controller/quick-test", {
       method: "POST",
-      body: JSON.stringify({ topic, min_words: minWords }),
+      body: JSON.stringify({ topic, min_words: minWords, book_category: qtCat, genre_module: qtMod }),
     });
     if (res.topic) topicInput.value = res.topic;
     document.getElementById("qtMeta").textContent =
@@ -1272,7 +1463,8 @@ async function createBookProject() {
   const payload = {
     title,
     brief,
-    genre: document.getElementById("newGenre").value.trim() || "Non-fiction",
+    book_category: state.newCategory,
+    genre_module: document.getElementById("newModuleSelect").value,
     style_guide: document.getElementById("newStyleGuide").value.trim(),
     voice_sample: document.getElementById("newVoiceSample").value.trim(),
     source_text: document.getElementById("newSourceText").value,
@@ -1316,10 +1508,12 @@ function renderBookWorkspace(data) {
   const p = data.project;
   const beats = data.beats || [];
   document.getElementById("bookWorkspace").style.display = "flex";
-  document.getElementById("activeBookTitle").textContent = `${p.title} (${p.genre})`;
+  const catLabel = (p.book_category || "nonfiction").toUpperCase();
+  document.getElementById("activeBookTitle").textContent = `${p.title} [${catLabel}: ${p.genre}]`;
   document.getElementById("btnExportMd").href = `/api/v1/books/${encodeURIComponent(p.id)}/export`;
   document.getElementById("btnExportHtml").href = `/api/v1/books/${encodeURIComponent(p.id)}/export.html`;
   document.getElementById("bookVoiceSample").value = p.voice_sample || "";
+  setBookCategory(p.book_category || "nonfiction", p.genre_module || null);
 
   const ap = data.autopilot || {};
   document.getElementById("activeBookMeta").innerHTML =
@@ -1410,6 +1604,23 @@ async function deleteSelectedBook() {
     await loadBooks();
   } catch (err) {
     showToast("Delete failed: " + err.message, true);
+  }
+}
+
+async function saveBookModule() {
+  if (!state.activeBook) return;
+  try {
+    const res = await api(`/api/v1/books/${encodeURIComponent(state.activeBook.id)}/module`, {
+      method: "POST",
+      body: JSON.stringify({
+        book_category: state.bookCategory,
+        genre_module: document.getElementById("bookModuleSelect").value,
+      }),
+    });
+    showToast(`Locked writing module updated to ${res.project.book_category.toUpperCase()} -> ${res.project.genre}.`);
+    await loadSelectedBook();
+  } catch (err) {
+    showToast("Save module failed: " + err.message, true);
   }
 }
 
@@ -1678,6 +1889,7 @@ async function loadReceipts() {
 }
 
 async function refreshAll() {
+  await loadModules();
   await Promise.all([loadStatus(), loadConfigForm(), loadBooks(), loadReceipts()]);
 }
 

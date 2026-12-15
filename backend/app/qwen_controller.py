@@ -48,6 +48,12 @@ except ImportError:  # Windows fallback
     fcntl = None  # type: ignore[assignment]
 
 from .book_ledger import BookLedgerStore, book_ledger
+from .genre_modules import (
+    GenreModule,
+    format_module_constraints_prompt,
+    get_module_catalog,
+    resolve_genre_module,
+)
 from .style_gate import (
     StyleGateRules,
     count_words,
@@ -1323,11 +1329,13 @@ class QwenBookController:
             await self.read_source_chunks(project_id, model=model, client=client)
             proj = self.ledger.get_project(project_id)  # type: ignore[assignment]
 
+        mod = resolve_genre_module(proj.get("book_category"), proj.get("genre_module"), strict=False)
+        module_block = format_module_constraints_prompt(mod)
         ledger_block = self.ledger.render_locked_ledger_prompt(project_id)
         prompt = (
             f"Book Title: {proj['title']}\n"
             f"Brief: {proj['brief']}\n"
-            f"Genre: {proj.get('genre') or 'General'}\n"
+            f"{module_block}\n"
             f"Plot seeds: {plot_seeds or 'None'}\n"
             f"Verified Source Notes & Locked Ledger:\n{ledger_block}\n\n"
             "Return strictly valid JSON with keys: themes, conflict, character_arcs, hooks."
@@ -1374,10 +1382,13 @@ class QwenBookController:
         proj = self.ledger.get_project(project_id)
         if not proj:
             raise ControllerPolicyError(f"Book project '{project_id}' not found.", code="PROJECT_NOT_FOUND")
+        mod = resolve_genre_module(proj.get("book_category"), proj.get("genre_module"), strict=False)
+        module_block = format_module_constraints_prompt(mod)
         ledger_block = self.ledger.render_locked_ledger_prompt(project_id)
         prompt = (
             f"Create a deep chapter-by-chapter structural outline for '{proj['title']}'.\n"
             f"Brief: {proj['brief']}\n"
+            f"{module_block}\n"
             f"Concepts: {json.dumps(proj.get('concept') or {}, default=str)}\n"
             f"Style Guide: {proj.get('style_guide') or 'Grounded, human-cadenced prose.'}\n"
             f"Locked Ledger & Source Facts:\n{ledger_block}\n"
@@ -1434,11 +1445,14 @@ class QwenBookController:
         base_per_ch, rem = divmod(total, chapter_count)
         beats_plan: List[Dict[str, Any]] = []
         ledger_block = self.ledger.render_locked_ledger_prompt(project_id)
+        mod = resolve_genre_module(proj.get("book_category"), proj.get("genre_module"), strict=False)
+        module_block = format_module_constraints_prompt(mod)
         outline_excerpt = (proj.get("outline_text") or proj["brief"])[:6000]
 
         prompt = (
             f"Book Title: {proj['title']}\n"
             f"Brief: {proj['brief']}\n"
+            f"{module_block}\n"
             f"Outline:\n{outline_excerpt}\n\n"
             f"Locked Ledger:\n{ledger_block}\n\n"
             f"Produce a structured JSON plan of {min(30, total)} anchor scenes across {chapter_count} chapters "
@@ -1533,11 +1547,15 @@ class QwenBookController:
         if not beat:
             raise ControllerPolicyError(f"Beat #{beat_index} not found in project.", code="BEAT_NOT_FOUND")
 
+        mod = resolve_genre_module(proj.get("book_category"), proj.get("genre_module"), strict=False)
+        module_block = format_module_constraints_prompt(mod)
         min_words = max(100, min(1000, int(proj.get("min_words") or self.policy.min_words)))
         target_words = max(min_words, min(1200, int(proj.get("target_words") or self.policy.target_words)))
         anchor_words_goal = int(proj.get("prose_anchor_words") or self.policy.prose_anchor_words)
         effective_voice = (str(proj.get("voice_sample") or "").strip() or self.policy.voice_sample).strip()
         rules = self.policy.style_rules(min_words_override=min_words)
+        rules.ban_narrative_bullets = bool(self.policy.ban_narrative_bullets and mod.ban_narrative_bullets)
+        rules.ban_discipline_signposting = bool(self.policy.ban_discipline_signposting and mod.ban_discipline_signposting)
 
         locked_ledger_text = self.ledger.render_locked_ledger_prompt(project_id)
         prose_anchor = self.ledger.get_prose_anchor(
@@ -1547,7 +1565,7 @@ class QwenBookController:
         )
         anchor_wc = count_words(prose_anchor)
         is_final = bool(beat["is_final"])
-        is_narrative = bool(beat["is_narrative"])
+        is_narrative = bool(beat["is_narrative"]) and mod.is_narrative_default
         task_id = f"beat:{project_id}:{beat_index}"
 
         wrapup_directive = (
@@ -1568,6 +1586,7 @@ class QwenBookController:
         for attempt in range(1, max_retries + 1):
             prompt_parts = [
                 f"BOOK TITLE: {proj['title']}",
+                module_block,
                 f"STYLE GUIDE: {proj.get('style_guide') or 'Grounded, lucid, human-cadenced prose.'}",
                 f"BEAT {beat_index} OF {proj['target_beats']} (Chapter {beat['chapter_number']}): {beat['title']}",
                 f"BEAT OBJECTIVE: {beat['objective']}",
@@ -1643,6 +1662,7 @@ class QwenBookController:
                     candidate_prose,
                     topic_or_goal=f"Beat #{beat_index}: {beat['title']}",
                     voice_sample=effective_voice,
+                    genre_module=mod,
                     model=model,
                     session_id=project_id,
                     passed_gates=proj["passed_gates"],
@@ -1862,10 +1882,15 @@ class QwenBookController:
         if not beat or not beat.get("prose"):
             raise ControllerPolicyError(f"Beat #{beat_index} has no committed prose to edit.", code="BEAT_EMPTY")
 
+        mod = resolve_genre_module(proj.get("book_category"), proj.get("genre_module"), strict=False)
+        module_block = format_module_constraints_prompt(mod)
         min_words = max(100, min(1000, int(proj.get("min_words") or self.policy.min_words)))
         rules = self.policy.style_rules(min_words_override=min_words)
+        rules.ban_narrative_bullets = bool(self.policy.ban_narrative_bullets and mod.ban_narrative_bullets)
+        rules.ban_discipline_signposting = bool(self.policy.ban_discipline_signposting and mod.ban_discipline_signposting)
         locked_ledger = self.ledger.render_locked_ledger_prompt(project_id)
         prompt = (
+            f"{module_block}\n"
             f"EDIT INSTRUCTIONS: {instructions.strip()}\n"
             f"MINIMUM WORD FLOOR: {min_words} words.\n"
             f"LOCKED CANON LEDGER:\n{locked_ledger}\n\n"
@@ -2193,6 +2218,7 @@ class QwenBookController:
         *,
         topic_or_goal: str = "",
         voice_sample: Optional[str] = None,
+        genre_module: Optional[GenreModule] = None,
         model: Optional[str] = None,
         session_id: str = "sentence-review",
         passed_gates: Optional[Iterable[str]] = None,
@@ -2232,8 +2258,10 @@ class QwenBookController:
             else ""
         )
 
+        mod_block = f"{format_module_constraints_prompt(genre_module)}\n\n" if genre_module else ""
         review_prompt = (
             f"GOAL / CONTEXT: {topic_or_goal or 'Narrative prose'}\n\n"
+            f"{mod_block}"
             f"{voice_block}"
             "EXAMPLES OF WHAT TO FLAG AS FIX:\n"
             "- Broken echo/agency: \"It wasn't the usual pull and push of the moon's pull.\" -> FIX: repeats 'pull' and drops the moon's agency (should be like 'the push and pull of the moon's hand').\n"
@@ -2388,6 +2416,8 @@ class QwenBookController:
         *,
         topic: Optional[str] = None,
         min_words: int = 500,
+        book_category: Optional[str] = None,
+        genre_module: Optional[str] = None,
         model: Optional[str] = None,
         force_sentence_review: bool = False,
         client: Optional[httpx.AsyncClient] = None,
@@ -2396,13 +2426,24 @@ class QwenBookController:
         chosen_topic = (topic or "").strip() or random.choice(QUICK_TEST_TOPICS)
         floor = max(200, min(1200, int(min_words or 500)))
         target_upper = floor + 150
+        active_mod: Optional[GenreModule] = None
+        if book_category or genre_module:
+            active_mod = resolve_genre_module(book_category, genre_module, strict=True)
         rules = StyleGateRules(
             min_words=floor,
             max_words=floor + 450,
             ban_em_dashes=self.policy.ban_em_dashes,
-            ban_discipline_signposting=self.policy.ban_discipline_signposting,
+            ban_discipline_signposting=(
+                bool(self.policy.ban_discipline_signposting and active_mod.ban_discipline_signposting)
+                if active_mod
+                else self.policy.ban_discipline_signposting
+            ),
             ban_filler_openers=self.policy.ban_filler_openers,
-            ban_narrative_bullets=self.policy.ban_narrative_bullets,
+            ban_narrative_bullets=(
+                bool(self.policy.ban_narrative_bullets and active_mod.ban_narrative_bullets)
+                if active_mod
+                else self.policy.ban_narrative_bullets
+            ),
             ban_nonfinal_wrapup=False,
             ban_meta_preamble=self.policy.ban_meta_preamble,
         )
@@ -2424,6 +2465,8 @@ class QwenBookController:
                 "HARD RULES: Zero em dashes (no — or --), zero bullet or numbered lists, "
                 "zero discipline signposting, zero AI filler openers, zero meta-preamble or <think> tags.\n"
             )
+            if active_mod:
+                prompt += f"\n{format_module_constraints_prompt(active_mod)}\n"
             if voice_anchor:
                 prompt += f"\nTARGET HUMAN VOICE SAMPLE (match this natural cadence):\n{voice_anchor[:1500]}\n"
             if repair_block:
@@ -2446,6 +2489,7 @@ class QwenBookController:
                     prose,
                     topic_or_goal=chosen_topic,
                     voice_sample=voice_anchor,
+                    genre_module=active_mod,
                     model=model,
                     session_id="quick-test",
                     client=client,
@@ -2459,7 +2503,12 @@ class QwenBookController:
                 }
             last_prose = prose
             last_sr = sentence_review_summary
-            lint_res = lint_beat_prose(prose, rules=rules, is_final_beat=True, is_narrative=True)
+            lint_res = lint_beat_prose(
+                prose,
+                rules=rules,
+                is_final_beat=True,
+                is_narrative=(active_mod.is_narrative_default if active_mod else True),
+            )
             last_lint = lint_res
             history.append(
                 {
@@ -2483,6 +2532,7 @@ class QwenBookController:
                     "ok": True,
                     "passed": True,
                     "clearance_status": "PASSED",
+                    "module": active_mod.to_dict() if active_mod else None,
                     "topic": chosen_topic,
                     "model": used_model,
                     "min_words": floor,
@@ -2510,6 +2560,7 @@ class QwenBookController:
             "ok": False,
             "passed": False,
             "clearance_status": "REJECTED",
+            "module": active_mod.to_dict() if active_mod else None,
             "topic": chosen_topic,
             "model": used_model,
             "min_words": floor,

@@ -10,6 +10,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 from ..book_ledger import LEDGER_CATEGORIES, book_ledger
+from ..genre_modules import DEFAULT_BOOK_CATEGORY, DEFAULT_GENRE_MODULE, resolve_genre_module
 from ..qwen_controller import qwen_controller
 from ..style_gate import count_words, lint_beat_prose
 
@@ -21,7 +22,8 @@ class CreateBookRequest(BaseModel):
     brief: str = Field(..., min_length=10, max_length=16000)
     style_guide: str = Field(default="", max_length=6000)
     voice_sample: str = Field(default="", max_length=3000)
-    genre: str = Field(default="", max_length=80)
+    book_category: str = Field(default=DEFAULT_BOOK_CATEGORY, max_length=40)
+    genre_module: str = Field(default=DEFAULT_GENRE_MODULE, max_length=80)
     source_text: str = Field(default="", max_length=2_000_000)
     target_beats: Optional[int] = Field(default=None, ge=8, le=300)
     min_words: Optional[int] = Field(default=None, ge=100, le=1000)
@@ -37,6 +39,11 @@ class UpdateSourceRequest(BaseModel):
 
 class UpdateVoiceRequest(BaseModel):
     voice_sample: str = Field(default="", max_length=3000)
+
+
+class UpdateModuleRequest(BaseModel):
+    book_category: str = Field(..., max_length=40)
+    genre_module: str = Field(..., max_length=80)
 
 
 class ManualBeatUpdateRequest(BaseModel):
@@ -89,16 +96,21 @@ async def list_books() -> Dict[str, Any]:
 @router.post("")
 async def create_book(req: CreateBookRequest) -> Dict[str, Any]:
     cfg = qwen_controller.get_config()
+    try:
+        mod = resolve_genre_module(req.book_category, req.genre_module, strict=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     proj = book_ledger.create_project(
         title=req.title,
         brief=req.brief,
         style_guide=req.style_guide,
         voice_sample=req.voice_sample,
-        genre=req.genre,
+        book_category=mod.category,
+        genre_module=mod.id,
         source_text=req.source_text,
-        target_beats=req.target_beats or cfg["target_beats"],
-        min_words=req.min_words or cfg["min_words"],
-        target_words=req.target_words or cfg["target_words"],
+        target_beats=req.target_beats or mod.default_target_beats or cfg["target_beats"],
+        min_words=req.min_words or mod.default_min_words or cfg["min_words"],
+        target_words=req.target_words or mod.default_target_words or cfg["target_words"],
         prose_anchor_words=req.prose_anchor_words or cfg["prose_anchor_words"],
     )
     return {"ok": True, "project": proj}
@@ -156,6 +168,21 @@ async def update_book_voice(project_id: str, req: UpdateVoiceRequest) -> Dict[st
         proj = book_ledger.update_project_voice(project_id, req.voice_sample)
     except ValueError:
         raise HTTPException(status_code=404, detail="Book project not found")
+    return {"ok": True, "project": proj}
+
+
+@router.post("/{project_id}/module")
+async def update_book_module(project_id: str, req: UpdateModuleRequest) -> Dict[str, Any]:
+    try:
+        proj = book_ledger.update_project_module(
+            project_id,
+            book_category=req.book_category,
+            genre_module=req.genre_module,
+        )
+    except ValueError as exc:
+        msg = str(exc)
+        code = 404 if "Unknown project_id" in msg else 400
+        raise HTTPException(status_code=code, detail=msg)
     return {"ok": True, "project": proj}
 
 

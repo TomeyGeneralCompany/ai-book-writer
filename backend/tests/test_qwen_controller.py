@@ -780,11 +780,123 @@ class TestWaltControllerLifecycle(unittest.TestCase):
         opts = re.findall(r'value="([^"]+)"', sel_match.group(1))
         self.assertEqual(set(opts), set(LEDGER_CATEGORIES))
 
+        # No free-text genre input; strict Fiction/Nonfiction flip + locked dropdowns required
+        self.assertNotIn('id="newGenre"', html)
+        self.assertIn('id="newCatFiction"', html)
+        self.assertIn('id="newCatNonfiction"', html)
+        self.assertIn('id="newModuleSelect"', html)
+        self.assertIn('id="bookModuleSelect"', html)
+        self.assertIn('/api/v1/controller/modules', html)
+
         # Brand assets exist and are valid PNGs
         for asset in ("logo.png", "seal.png"):
             p = BACKEND_DIR / "app" / "brand" / asset
             self.assertTrue(p.exists(), f"Missing brand asset: {asset}")
             self.assertTrue(p.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+
+    def test_locked_fiction_nonfiction_modules_constraints_and_strict_validation(self):
+        """Verify strict Fiction/Nonfiction module allowlist, anti-drift prompt injection, and module-aware Style Gate filters."""
+        from app.genre_modules import get_module_catalog, resolve_genre_module
+
+        cat = get_module_catalog()
+        self.assertEqual(cat["categories"], ["fiction", "nonfiction"])
+        self.assertGreaterEqual(len(cat["fiction"]), 16)
+        self.assertGreaterEqual(len(cat["nonfiction"]), 16)
+
+        # Free-text genre & mismatched category+module MUST be rejected
+        with self.assertRaises(ValueError):
+            resolve_genre_module("nonfiction", "dr_seuss_economics", strict=True)
+        with self.assertRaises(ValueError):
+            resolve_genre_module("fiction", "economics_political_economy", strict=True)
+        with self.assertRaises(ValueError):
+            resolve_genre_module("poetry", "literary_fiction", strict=True)
+
+        # Economics & Political Economy book injects strict analytical anti-drift rules
+        econ_proj = self.ledger.create_project(
+            title="Neoclassical Failure",
+            brief="Critique of the neoclassical school in the modern integrated global economy.",
+            book_category="nonfiction",
+            genre_module="economics_political_economy",
+            target_beats=12,
+            min_words=220,
+            target_words=300,
+        )
+        self.assertEqual(econ_proj["book_category"], "nonfiction")
+        self.assertEqual(econ_proj["genre_module"], "economics_political_economy")
+        self.assertEqual(econ_proj["genre"], "Economics & Political Economy")
+
+        pid = econ_proj["id"]
+        for gate in ("concept", "outline", "beat_plan"):
+            self.ledger.mark_gate_passed(pid, gate, auto_approve=True)
+        self.ledger.save_beat_plan(
+            pid,
+            [
+                {
+                    "beat_index": 1,
+                    "chapter_number": 1,
+                    "title": "Balance-Sheet Blindness",
+                    "objective": "Show why equilibrium models ignore credit creation and trade imbalances.",
+                    "is_narrative": True,
+                    "is_final": True,
+                }
+            ],
+        )
+
+        econ_prose = (
+            "Standard equilibrium models treat commercial banks as passive intermediaries rather than active issuers of credit. "
+            "Across integrated supply chains, cross-border capital flows reshape domestic wage floors long before textbook price adjustments occur. "
+            "Central banks therefore manage liquidity crises that neoclassical assumptions classify as impossible by definition. "
+        ) * 7
+        fake = FakeOllamaClient([econ_prose])
+        res = asyncio.run(self.controller.draft_beat_with_gates(pid, 1, client=fake))
+        self.assertTrue(res["committed"])
+        sent_prompts = "\n".join(
+            m["content"] for req in fake.chat_calls for m in (req.get("json") or {}).get("messages", [])
+        )
+        self.assertIn("LOCKED WRITING MODULE: NONFICTION -> Economics & Political Economy", sent_prompts)
+        self.assertIn("NEVER drift into whimsical storytelling", sent_prompts)
+
+        # Switching module via update_project_module updates SQLite & rejects invalid free-text
+        switched = self.ledger.update_project_module(pid, book_category="nonfiction", genre_module="practical_howto")
+        self.assertEqual(switched["genre_module"], "practical_howto")
+        with self.assertRaises(ValueError):
+            self.ledger.update_project_module(pid, book_category="fiction", genre_module="practical_howto")
+
+        # Practical manual module allows procedural step lists in quick_test_write while Economics rejects them
+        manual_with_steps = (
+            "Inspect the main circuit panel before removing the cover screws and verify zero voltage across every bus bar. "
+            "Keep insulated tools organized on a dry bench beside the torque screwdriver and laminated wiring diagram.\n\n"
+            "- Disconnect the main breaker handle and tag the panel door.\n"
+            "- Test each terminal leg to ground using a calibrated multimeter.\n\n"
+        ) + (
+            "Tighten each ground lug to the exact torque printed inside the enclosure door and document the reading on the shop log. "
+            "Check wire insulation for nicked jackets near knockouts before reinstalling the steel deadfront and restoring power. "
+        ) * 14
+
+        ok_manual = asyncio.run(
+            self.controller.quick_test_write(
+                topic="Subpanel inspection procedure",
+                min_words=500,
+                book_category="nonfiction",
+                genre_module="practical_howto",
+                client=FakeOllamaClient([manual_with_steps]),
+            )
+        )
+        self.assertTrue(ok_manual["passed"])
+
+        self.controller.policy.max_beat_retries = 1
+        rejected_econ = asyncio.run(
+            self.controller.quick_test_write(
+                topic="Capital controls and trade deficits",
+                min_words=500,
+                book_category="nonfiction",
+                genre_module="economics_political_economy",
+                client=FakeOllamaClient([manual_with_steps]),
+            )
+        )
+        self.assertFalse(rejected_econ["passed"])
+        codes = [v["code"] for v in rejected_econ["lint_report"]["violations"]]
+        self.assertIn("BULLET_CRUTCH_IN_NARRATIVE", codes)
 
 if __name__ == "__main__":
     unittest.main()
