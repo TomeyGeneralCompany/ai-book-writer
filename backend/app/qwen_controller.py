@@ -73,6 +73,7 @@ from .lotus_context import (
     verify_beat_grounding,
 )
 from .style_gate import (
+    StyleGateResult,
     StyleGateRules,
     count_words,
     find_sentence_lexical_echoes,
@@ -683,6 +684,61 @@ async def _async_loaded_model_context(endpoint: str, model: str) -> Optional[int
             if isinstance(ctx, int) and ctx > 0:
                 return ctx
     return None
+
+
+_EDIT_IN_PLACE_STYLE_CODES = frozenset({
+    "BELOW_WORD_FLOOR",
+    "EM_DASH_BANNED",
+    "BANNED_FILLER_OPENER",
+    "DISCIPLINE_SIGNPOSTING",
+    "NONFINAL_WRAPUP_ENDING",
+})
+
+
+def _can_edit_in_place(
+    prose: str,
+    lint_res: Optional[StyleGateResult],
+    *,
+    editorial_passed: bool = True,
+    grounding_passed: bool = True,
+) -> bool:
+    """Return True when a rejected draft only has minor localized style/length hits."""
+    if not (prose or "").strip() or lint_res is None:
+        return False
+    if not editorial_passed or not grounding_passed:
+        return False
+    if lint_res.passed or not lint_res.violations:
+        return False
+    codes = {v.code for v in lint_res.violations}
+    if not codes.issubset(_EDIT_IN_PLACE_STYLE_CODES):
+        return False
+    if "BELOW_WORD_FLOOR" in codes:
+        min_salvageable = max(1, int(lint_res.min_words * 0.65))
+        if lint_res.word_count < min_salvageable:
+            return False
+    return True
+
+
+def _build_edit_in_place_prompt(
+    *,
+    header_block: str,
+    last_prose: str,
+    word_count: int,
+    repair_block: str,
+) -> str:
+    """Hand the previous draft back with pinpoint fixes instead of wiping and restarting."""
+    return (
+        f"{header_block.strip()}\n\n"
+        "EDIT-IN-PLACE REVISION (DO NOT START OVER):\n"
+        "Your previous draft below only failed the specific pinpoint items listed. "
+        "Keep the existing paragraphs, voice, and content intact; patch ONLY the exact "
+        "lines/word-count issues listed below and return the complete revised passage "
+        "with zero commentary or preamble.\n\n"
+        f"{repair_block.strip()}\n\n"
+        f"PREVIOUS DRAFT TO PATCH ({word_count} words):\n"
+        f"{last_prose.strip()}\n\n"
+        "Output the complete patched passage directly:"
+    )
 
 
 class QwenBookController:
@@ -1928,6 +1984,8 @@ class QwenBookController:
 
         max_retries = self.policy.max_beat_retries
         repair_block = ""
+        last_prose = ""
+        use_edit_in_place = False
         history: List[Dict[str, Any]] = []
         last_lint = None
         last_grounding = None
@@ -1935,7 +1993,24 @@ class QwenBookController:
         last_model = model or self.policy.default_model
 
         for attempt in range(1, max_retries + 1):
-            full_prompt = render_beat_packet_prompt(packet, repair_block=repair_block)
+            if use_edit_in_place and last_prose and repair_block:
+                header_parts = [
+                    f"BOOK TITLE: {packet.book_title}",
+                    f"BEAT {packet.beat_index} OF {packet.total_beats} (Chapter {packet.chapter_number}): {packet.beat_title}",
+                    f"BEAT OBJECTIVE: {packet.beat_objective}",
+                    f"WORD FLOOR: AT LEAST {packet.min_words} words (target {packet.min_words}-{packet.target_words} words).",
+                    packet.module_constraints_text,
+                ]
+                if packet.voice_sample:
+                    header_parts.append(f"TARGET HUMAN VOICE SAMPLE:\n{packet.voice_sample}")
+                full_prompt = _build_edit_in_place_prompt(
+                    header_block="\n\n".join(p for p in header_parts if p),
+                    last_prose=last_prose,
+                    word_count=last_lint.word_count if last_lint else count_words(last_prose),
+                    repair_block=repair_block,
+                )
+            else:
+                full_prompt = render_beat_packet_prompt(packet, repair_block=repair_block)
 
             # Checkpoint WRITE stage
             self.ledger.upsert_task_checkpoint(
@@ -2120,6 +2195,13 @@ class QwenBookController:
                 if r
             ]
             repair_block = "\n\n".join(repairs)
+            last_prose = candidate_prose
+            use_edit_in_place = _can_edit_in_place(
+                candidate_prose,
+                lint_res,
+                editorial_passed=editorial_res.passed,
+                grounding_passed=grounding_res.passed,
+            )
 
             if not editorial_res.passed:
                 e_codes = ", ".join(v.code for v in editorial_res.violations)
@@ -2896,6 +2978,7 @@ class QwenBookController:
 
         max_retries = max(1, min(6, int(self.policy.max_beat_retries)))
         repair_block = ""
+        use_edit_in_place = False
         history: List[Dict[str, Any]] = []
         last_prose = ""
         last_lint = None
@@ -2904,7 +2987,7 @@ class QwenBookController:
         voice_anchor = self.policy.voice_sample.strip()
 
         for attempt in range(1, max_retries + 1):
-            prompt = (
+            base_header = (
                 f"TOPIC: {chosen_topic}\n"
                 f"LENGTH REQUIREMENT: Write at least {floor} words (aim for {floor}-{target_upper} words) "
                 "of continuous, concrete, human-cadenced prose in full paragraphs.\n"
@@ -2912,12 +2995,22 @@ class QwenBookController:
                 "zero discipline signposting, zero AI filler openers, zero meta-preamble or <think> tags.\n"
             )
             if active_mod:
-                prompt += f"\n{format_module_constraints_prompt(active_mod)}\n"
+                base_header += f"\n{format_module_constraints_prompt(active_mod)}\n"
             if voice_anchor:
-                prompt += f"\nTARGET HUMAN VOICE SAMPLE (match this natural cadence):\n{voice_anchor[:1500]}\n"
-            if repair_block:
-                prompt += f"\n{repair_block}\n"
-            prompt += "\nBegin the essay directly:"
+                base_header += f"\nTARGET HUMAN VOICE SAMPLE (match this natural cadence):\n{voice_anchor[:1500]}\n"
+
+            if use_edit_in_place and last_prose and repair_block:
+                prompt = _build_edit_in_place_prompt(
+                    header_block=base_header,
+                    last_prose=last_prose,
+                    word_count=last_lint.word_count if last_lint else count_words(last_prose),
+                    repair_block=repair_block,
+                )
+            else:
+                prompt = base_header
+                if repair_block:
+                    prompt += f"\n{repair_block}\n"
+                prompt += "\nBegin the essay directly:"
 
             res = await self.generate(
                 stage=BookStage.QUICK_TEST,
@@ -2994,6 +3087,12 @@ class QwenBookController:
                 }
             repair_block = "\n\n".join(
                 r for r in (lint_res.repair_instructions, editorial_res.internal_repair) if r
+            )
+            use_edit_in_place = _can_edit_in_place(
+                prose,
+                lint_res,
+                editorial_passed=editorial_res.passed,
+                grounding_passed=True,
             )
 
         failed_report = last_lint.to_dict() if last_lint else {"passed": False, "violations": []}

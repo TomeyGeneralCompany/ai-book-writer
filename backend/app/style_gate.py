@@ -234,6 +234,51 @@ def count_words(text: str) -> int:
     return len(_WORD_RE.findall(text or ""))
 
 
+def _pinpoint_repair_instruction(v: StyleViolation, *, words: int, min_words: int) -> str:
+    """Build a concrete, snippet-targeted fix instruction for a single style violation."""
+    snip = (v.snippet or "").strip()
+    if v.code == "BELOW_WORD_FLOOR":
+        shortfall = max(1, min_words - words)
+        expand_by = max(40, shortfall + 25)
+        return (
+            f"You wrote {words} words, {shortfall} short of {min_words}; "
+            f"expand the final paragraph by at least {expand_by} words."
+        )
+    if v.code == "EM_DASH_BANNED" and snip:
+        return (
+            f"Replace the em dash in \"{snip}\" with a comma, colon, or period "
+            "(and replace any other em dashes in the draft)."
+        )
+    if v.code == "BANNED_FILLER_OPENER" and snip:
+        return (
+            f"Rewrite the banned filler opener in \"{snip}\" to start directly "
+            "in-scene or with a concrete claim."
+        )
+    if v.code == "DISCIPLINE_SIGNPOSTING" and snip:
+        return (
+            f"Delete the signposting phrase \"{snip}\" and state the concrete point directly."
+        )
+    if v.code == "NONFINAL_WRAPUP_ENDING" and snip:
+        return (
+            f"Rewrite the wrap-up phrase \"{snip}\" near the end so the passage keeps "
+            "forward momentum into the next beat."
+        )
+    if v.code == "BULLET_CRUTCH_IN_NARRATIVE" and snip:
+        return (
+            f"Convert the bullet/numbered line \"{snip}\" (and any other list lines) "
+            "into continuous prose paragraphs."
+        )
+    if v.code == "QWEN_META_PREAMBLE" and snip:
+        return (
+            f"Delete the meta-preamble opening \"{snip}\" and begin directly inside the prose."
+        )
+    if v.code == "ASSISTANT_META_LEAK" and snip:
+        return (
+            f"Remove the raw meta/tag text \"{snip}\" completely and output clean prose only."
+        )
+    return f"{v.message} (snippet: \"{snip}\")" if snip else v.message
+
+
 def lint_beat_prose(
     text: str,
     *,
@@ -350,9 +395,9 @@ def lint_beat_prose(
     if not passed:
         repair_lines.append("PREVIOUS DRAFT WAS REJECTED BY THE DETERMINISTIC REVIEW GATE. FIX EVERY VIOLATION:")
         for v in violations:
-            repair_lines.append(f"- [{v.code}] {v.message}")
+            repair_lines.append(f"- [{v.code}] {_pinpoint_repair_instruction(v, words=words, min_words=cfg.min_words)}")
         repair_lines.append(
-            f"Rewrite the entire passage cleanly with AT LEAST {cfg.min_words} words of continuous prose, "
+            f"Ensure the finished passage has AT LEAST {cfg.min_words} words of continuous prose, "
             "zero em dashes, zero bullet lists, zero filler openers, zero discipline signposting, "
             "zero meta-preamble, and NO concluding summary or wrap-up."
         )
