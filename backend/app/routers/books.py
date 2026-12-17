@@ -208,6 +208,9 @@ async def delete_book(project_id: str) -> Dict[str, Any]:
 
 @router.post("/{project_id}/voice")
 async def update_book_voice(project_id: str, req: UpdateVoiceRequest) -> Dict[str, Any]:
+    ed_check = check_editorial_input(req.voice_sample or "")
+    if not ed_check.passed:
+        raise HTTPException(status_code=422, detail=ed_check.public_message or PUBLIC_REFUSAL_MESSAGE)
     try:
         proj = book_ledger.update_project_voice(project_id, req.voice_sample)
     except ValueError:
@@ -316,6 +319,8 @@ async def edit_single_beat(project_id: str, beat_index: int, req: EditBeatReques
 
 @router.post("/{project_id}/beats/draft-next")
 async def draft_next_beats(project_id: str, req: DraftBatchRequest | None = None) -> Dict[str, Any]:
+    if not book_ledger.get_project(project_id):
+        raise HTTPException(status_code=404, detail="Book project not found")
     body = req or DraftBatchRequest()
     results = []
     for _ in range(body.count):
@@ -337,6 +342,8 @@ async def run_continuity(project_id: str, req: StageRunRequest | None = None) ->
 
 @router.get("/{project_id}/autopilot")
 async def get_autopilot(project_id: str) -> Dict[str, Any]:
+    if not book_ledger.get_project(project_id):
+        raise HTTPException(status_code=404, detail="Book project not found")
     return {"ok": True, "autopilot": qwen_controller.autopilot_status(project_id)}
 
 
@@ -348,16 +355,22 @@ async def start_autopilot(project_id: str, req: StageRunRequest | None = None) -
 
 @router.post("/{project_id}/autopilot/stop")
 async def stop_autopilot(project_id: str) -> Dict[str, Any]:
+    if not book_ledger.get_project(project_id):
+        raise HTTPException(status_code=404, detail="Book project not found")
     return {"ok": True, "autopilot": qwen_controller.stop_autopilot(project_id)}
 
 
 @router.get("/{project_id}/ledger")
 async def list_ledger(project_id: str) -> Dict[str, Any]:
+    if not book_ledger.get_project(project_id):
+        raise HTTPException(status_code=404, detail="Book project not found")
     return {"ok": True, "entries": book_ledger.list_ledger_entries(project_id)}
 
 
 @router.post("/{project_id}/ledger")
 async def add_ledger_entry(project_id: str, req: LedgerEntryRequest) -> Dict[str, Any]:
+    if not book_ledger.get_project(project_id):
+        raise HTTPException(status_code=404, detail="Book project not found")
     entry = book_ledger.upsert_ledger_entry(
         project_id,
         category=req.category,
@@ -373,6 +386,8 @@ async def add_ledger_entry(project_id: str, req: LedgerEntryRequest) -> Dict[str
 
 @router.delete("/{project_id}/ledger/{entry_id}")
 async def remove_ledger_entry(project_id: str, entry_id: str) -> Dict[str, Any]:
+    if not book_ledger.get_project(project_id):
+        raise HTTPException(status_code=404, detail="Book project not found")
     return {"ok": book_ledger.delete_ledger_entry(project_id, entry_id)}
 
 

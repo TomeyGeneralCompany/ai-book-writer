@@ -45,6 +45,9 @@ async def handle_controller_policy_error(_request: Request, exc: ControllerPolic
         "SOURCE_DOSSIER_REQUIRED": status.HTTP_409_CONFLICT,
         "PROJECT_NOT_FOUND": status.HTTP_404_NOT_FOUND,
         "BEAT_NOT_FOUND": status.HTTP_404_NOT_FOUND,
+        "EDITORIAL_POLICY_BLOCKED": status.HTTP_422_UNPROCESSABLE_ENTITY,
+        "SOURCE_DIGEST_DRIFT": status.HTTP_409_CONFLICT,
+        "BEAT_EMPTY": status.HTTP_409_CONFLICT,
         "MODEL_NOT_ALLOWED": status.HTTP_400_BAD_REQUEST,
         "REMOTE_HOST_BLOCKED": status.HTTP_403_FORBIDDEN,
     }
