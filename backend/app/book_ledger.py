@@ -40,6 +40,12 @@ from .lotus_context import (
     sha256_text,
 )
 from .style_gate import count_words
+from .style_profiles import (
+    AuthorStyleProfile,
+    DEFAULT_OWNER_PROFILE_ID,
+    StyleGuide,
+    build_default_owner_profile,
+)
 
 DEFAULT_DB_PATH = Path(
     os.getenv(
@@ -92,6 +98,8 @@ DEFAULT_CONTROLLER_CONFIG: Dict[str, Any] = {
     "ban_nonfinal_wrapup": True,
     "ban_meta_preamble": True,
     "sentence_review_enabled": True,
+    "enforce_author_style_gate": True,
+    "active_style_profile_id": DEFAULT_OWNER_PROFILE_ID,
     "voice_sample": "",
 }
 
@@ -108,6 +116,7 @@ CREATE TABLE IF NOT EXISTS book_projects (
     brief TEXT NOT NULL,
     style_guide TEXT NOT NULL DEFAULT '',
     voice_sample TEXT NOT NULL DEFAULT '',
+    style_profile_id TEXT NOT NULL DEFAULT '',
     book_category TEXT NOT NULL DEFAULT 'nonfiction',
     genre_module TEXT NOT NULL DEFAULT 'economics_political_economy',
     genre TEXT NOT NULL DEFAULT '',
@@ -237,6 +246,27 @@ CREATE TABLE IF NOT EXISTS evidence_archive (
 CREATE INDEX IF NOT EXISTS idx_controller_events_proj ON qwen_controller_events(project_id, id);
 CREATE INDEX IF NOT EXISTS idx_source_docs_proj ON source_documents(project_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_evidence_archive_proj ON evidence_archive(project_id, pinned, created_at);
+
+CREATE TABLE IF NOT EXISTS author_style_profiles (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    is_builtin INTEGER NOT NULL DEFAULT 0,
+    profile_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS style_guides (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    scope_mode TEXT NOT NULL DEFAULT 'fields',
+    applied_fields_json TEXT NOT NULL DEFAULT '[]',
+    priority INTEGER NOT NULL DEFAULT 10,
+    guide_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -297,6 +327,7 @@ class BookLedgerStore:
                 ("autopilot_enabled", "INTEGER NOT NULL DEFAULT 0"),
                 ("autopilot_status", "TEXT NOT NULL DEFAULT 'idle'"),
                 ("autopilot_error", "TEXT NOT NULL DEFAULT ''"),
+                ("style_profile_id", "TEXT NOT NULL DEFAULT ''"),
             ):
                 if col not in proj_cols:
                     conn.execute(f"ALTER TABLE book_projects ADD COLUMN {col} {ddl}")
@@ -318,6 +349,26 @@ class BookLedgerStore:
                 conn.execute(
                     "INSERT INTO controller_config (id, config_json, updated_at) VALUES (1, ?, ?)",
                     (json.dumps(DEFAULT_CONTROLLER_CONFIG), _now()),
+                )
+            owner_row = conn.execute(
+                "SELECT id FROM author_style_profiles WHERE id = ?",
+                (DEFAULT_OWNER_PROFILE_ID,),
+            ).fetchone()
+            if not owner_row:
+                default_prof = build_default_owner_profile()
+                now_ts = _now()
+                conn.execute(
+                    """
+                    INSERT INTO author_style_profiles (id, name, is_builtin, profile_json, created_at, updated_at)
+                    VALUES (?, ?, 1, ?, ?, ?)
+                    """,
+                    (
+                        default_prof.id,
+                        default_prof.name,
+                        json.dumps(default_prof.to_dict(), ensure_ascii=False),
+                        now_ts,
+                        now_ts,
+                    ),
                 )
             conn.commit()
         finally:
@@ -530,6 +581,7 @@ class BookLedgerStore:
         brief: str,
         style_guide: str = "",
         voice_sample: str = "",
+        style_profile_id: str = "",
         book_category: Optional[str] = None,
         genre_module: Optional[str] = None,
         genre: str = "",
@@ -561,13 +613,13 @@ class BookLedgerStore:
             conn.execute(
                 """
                 INSERT INTO book_projects (
-                    id, title, brief, style_guide, voice_sample, book_category, genre_module, genre,
+                    id, title, brief, style_guide, voice_sample, style_profile_id, book_category, genre_module, genre,
                     source_text, source_digest,
                     read_cursor, notes_json, total_target_words, research_mode,
                     target_beats, min_words, target_words,
                     prose_anchor_words, passed_gates_json, approved_gates_json,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '[]', ?, ?, ?, ?, ?, ?, '[]', '[]', ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '[]', ?, ?, ?, ?, ?, ?, '[]', '[]', ?, ?)
                 """,
                 (
                     pid,
@@ -575,6 +627,7 @@ class BookLedgerStore:
                     brief.strip(),
                     style_guide.strip(),
                     voice_sample.strip()[:3000],
+                    (style_profile_id or "").strip()[:80],
                     mod.category,
                     mod.id,
                     mod.label,
@@ -1827,5 +1880,238 @@ class BookLedgerStore:
             if self._mem_conn is None:
                 conn.close()
 
+
+    # ------------------------------------------------------------------
+    # Author Style Profiles & Field-Scoped Style Guides
+    # ------------------------------------------------------------------
+
+    def list_style_profiles(self) -> List[Dict[str, Any]]:
+        cfg = self.load_controller_config()
+        active_id = str(cfg.get("active_style_profile_id") or DEFAULT_OWNER_PROFILE_ID)
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT id, profile_json, is_builtin, created_at, updated_at FROM author_style_profiles ORDER BY is_builtin DESC, updated_at DESC"
+            ).fetchall()
+            out: List[Dict[str, Any]] = []
+            for r in rows:
+                d = AuthorStyleProfile.from_dict(json.loads(r["profile_json"])).to_dict()
+                d["is_builtin"] = bool(r["is_builtin"])
+                d["is_active"] = d["id"] == active_id
+                d["created_at"] = r["created_at"]
+                d["updated_at"] = r["updated_at"]
+                out.append(d)
+            return out
+        finally:
+            if self._mem_conn is None:
+                conn.close()
+
+    def get_style_profile(self, profile_id: str) -> Optional[AuthorStyleProfile]:
+        pid = (profile_id or "").strip()
+        if not pid:
+            return None
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT profile_json, is_builtin FROM author_style_profiles WHERE id = ?",
+                (pid,),
+            ).fetchone()
+            if not row:
+                return None
+            prof = AuthorStyleProfile.from_dict(json.loads(row["profile_json"]))
+            prof.is_builtin = bool(row["is_builtin"])
+            return prof
+        finally:
+            if self._mem_conn is None:
+                conn.close()
+
+    def get_active_style_profile(self, project_id: Optional[str] = None) -> AuthorStyleProfile:
+        if project_id:
+            proj = self.get_project(project_id)
+            if proj and proj.get("style_profile_id"):
+                found = self.get_style_profile(str(proj["style_profile_id"]))
+                if found:
+                    return found
+        cfg = self.load_controller_config()
+        active_id = str(cfg.get("active_style_profile_id") or DEFAULT_OWNER_PROFILE_ID)
+        return self.get_style_profile(active_id) or self.get_style_profile(DEFAULT_OWNER_PROFILE_ID) or build_default_owner_profile()
+
+    def upsert_style_profile(self, profile: AuthorStyleProfile) -> Dict[str, Any]:
+        if not profile.id:
+            profile.id = f"author_{uuid.uuid4().hex[:10]}"
+        if not profile.name.strip():
+            raise ValueError("Style profile name is required.")
+        now = _now()
+        conn = self._connect()
+        try:
+            existing = conn.execute(
+                "SELECT is_builtin, created_at FROM author_style_profiles WHERE id = ?",
+                (profile.id,),
+            ).fetchone()
+            is_builtin = int(existing["is_builtin"]) if existing else int(bool(profile.is_builtin))
+            created = existing["created_at"] if existing else now
+            profile.is_builtin = bool(is_builtin)
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO author_style_profiles (id, name, is_builtin, profile_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    profile.id,
+                    profile.name.strip(),
+                    is_builtin,
+                    json.dumps(profile.to_dict(), ensure_ascii=False),
+                    created,
+                    now,
+                ),
+            )
+            conn.commit()
+        finally:
+            if self._mem_conn is None:
+                conn.close()
+        cfg = self.load_controller_config()
+        out = profile.to_dict()
+        out["is_active"] = profile.id == str(cfg.get("active_style_profile_id") or DEFAULT_OWNER_PROFILE_ID)
+        return out
+
+    def delete_style_profile(self, profile_id: str) -> bool:
+        pid = (profile_id or "").strip()
+        if pid == DEFAULT_OWNER_PROFILE_ID:
+            raise ValueError("Cannot delete the built-in Tomey General Company default author style profile.")
+        conn = self._connect()
+        try:
+            cur = conn.execute("DELETE FROM author_style_profiles WHERE id = ? AND is_builtin = 0", (pid,))
+            conn.execute("UPDATE book_projects SET style_profile_id = '' WHERE style_profile_id = ?", (pid,))
+            conn.commit()
+            deleted = cur.rowcount > 0
+        finally:
+            if self._mem_conn is None:
+                conn.close()
+        if deleted:
+            cfg = self.load_controller_config()
+            if cfg.get("active_style_profile_id") == pid:
+                self.save_controller_config({"active_style_profile_id": DEFAULT_OWNER_PROFILE_ID})
+        return deleted
+
+    def update_project_style_profile(self, project_id: str, style_profile_id: str) -> Dict[str, Any]:
+        pid = (style_profile_id or "").strip()
+        if pid and not self.get_style_profile(pid):
+            raise ValueError(f"Unknown style_profile_id: {pid}")
+        conn = self._connect()
+        try:
+            conn.execute(
+                "UPDATE book_projects SET style_profile_id = ?, updated_at = ? WHERE id = ?",
+                (pid, _now(), project_id),
+            )
+            conn.commit()
+        finally:
+            if self._mem_conn is None:
+                conn.close()
+        proj = self.get_project(project_id)
+        if not proj:
+            raise ValueError(f"Unknown project_id: {project_id}")
+        return proj
+
+    def list_style_guides(self) -> List[Dict[str, Any]]:
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT guide_json, created_at, updated_at FROM style_guides ORDER BY priority DESC, updated_at DESC"
+            ).fetchall()
+            out: List[Dict[str, Any]] = []
+            for r in rows:
+                g = StyleGuide.from_dict(json.loads(r["guide_json"])).to_dict()
+                g["created_at"] = r["created_at"]
+                g["updated_at"] = r["updated_at"]
+                out.append(g)
+            return out
+        finally:
+            if self._mem_conn is None:
+                conn.close()
+
+    def get_style_guide(self, guide_id: str) -> Optional[StyleGuide]:
+        gid = (guide_id or "").strip()
+        if not gid:
+            return None
+        conn = self._connect()
+        try:
+            row = conn.execute("SELECT guide_json FROM style_guides WHERE id = ?", (gid,)).fetchone()
+            if not row:
+                return None
+            return StyleGuide.from_dict(json.loads(row["guide_json"]))
+        finally:
+            if self._mem_conn is None:
+                conn.close()
+
+    def upsert_style_guide(self, guide: StyleGuide) -> Dict[str, Any]:
+        if not guide.id:
+            guide.id = f"guide_{uuid.uuid4().hex[:10]}"
+        if not guide.name.strip():
+            raise ValueError("Style guide name is required.")
+        now = _now()
+        conn = self._connect()
+        try:
+            existing = conn.execute("SELECT created_at FROM style_guides WHERE id = ?", (guide.id,)).fetchone()
+            created = existing["created_at"] if existing else now
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO style_guides (
+                    id, name, enabled, scope_mode, applied_fields_json, priority, guide_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    guide.id,
+                    guide.name.strip(),
+                    1 if guide.enabled else 0,
+                    guide.scope_mode,
+                    json.dumps(guide.applied_fields),
+                    int(guide.priority),
+                    json.dumps(guide.to_dict(), ensure_ascii=False),
+                    created,
+                    now,
+                ),
+            )
+            conn.commit()
+        finally:
+            if self._mem_conn is None:
+                conn.close()
+        out = guide.to_dict()
+        out["created_at"] = created
+        out["updated_at"] = now
+        return out
+
+    def delete_style_guide(self, guide_id: str) -> bool:
+        conn = self._connect()
+        try:
+            cur = conn.execute("DELETE FROM style_guides WHERE id = ?", ((guide_id or "").strip(),))
+            conn.commit()
+            return cur.rowcount > 0
+        finally:
+            if self._mem_conn is None:
+                conn.close()
+
+    def get_matching_style_guides(
+        self,
+        book_category: str,
+        genre_module_id: str,
+        *,
+        enabled_only: bool = True,
+    ) -> List[StyleGuide]:
+        conn = self._connect()
+        try:
+            sql = "SELECT guide_json FROM style_guides"
+            if enabled_only:
+                sql += " WHERE enabled = 1"
+            sql += " ORDER BY priority ASC, name ASC"
+            rows = conn.execute(sql).fetchall()
+            matched: List[StyleGuide] = []
+            for r in rows:
+                g = StyleGuide.from_dict(json.loads(r["guide_json"]))
+                if g.matches_field(book_category, genre_module_id):
+                    matched.append(g)
+            return matched
+        finally:
+            if self._mem_conn is None:
+                conn.close()
 
 book_ledger = BookLedgerStore()

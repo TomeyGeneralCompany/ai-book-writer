@@ -20,6 +20,7 @@ from ..lotus_context import (
 )
 from ..qwen_controller import qwen_controller
 from ..style_gate import count_words, lint_beat_prose
+from ..style_profiles import evaluate_author_style_gate
 
 router = APIRouter(prefix="/books", tags=["books"])
 
@@ -29,6 +30,7 @@ class CreateBookRequest(BaseModel):
     brief: str = Field(..., min_length=10, max_length=16000)
     style_guide: str = Field(default="", max_length=6000)
     voice_sample: str = Field(default="", max_length=3000)
+    style_profile_id: str = Field(default="", max_length=80)
     book_category: str = Field(default=DEFAULT_BOOK_CATEGORY, max_length=40)
     genre_module: str = Field(default=DEFAULT_GENRE_MODULE, max_length=80)
     research_mode: Optional[str] = Field(default=None, max_length=40)
@@ -58,6 +60,10 @@ class UpdateSourceRequest(BaseModel):
 
 class UpdateVoiceRequest(BaseModel):
     voice_sample: str = Field(default="", max_length=3000)
+
+
+class UpdateStyleProfileRequest(BaseModel):
+    style_profile_id: str = Field(default="", max_length=80)
 
 
 class UpdateModuleRequest(BaseModel):
@@ -141,6 +147,7 @@ async def create_book(req: CreateBookRequest) -> Dict[str, Any]:
         brief=req.brief,
         style_guide=req.style_guide,
         voice_sample=req.voice_sample,
+        style_profile_id=req.style_profile_id,
         book_category=mod.category,
         genre_module=mod.id,
         research_mode=research_mode,
@@ -193,6 +200,13 @@ async def get_book(project_id: str) -> Dict[str, Any]:
         "source_documents": source_documents,
         "evidence_archive": evidence_archive,
         "autopilot": qwen_controller.autopilot_status(project_id),
+        "active_style_profile": book_ledger.get_active_style_profile(project_id).to_dict(),
+        "matching_style_guides": [
+            g.to_dict()
+            for g in book_ledger.get_matching_style_guides(
+                proj["book_category"], proj["genre_module"], enabled_only=True
+            )
+        ],
     }
 
 
@@ -216,6 +230,21 @@ async def update_book_voice(project_id: str, req: UpdateVoiceRequest) -> Dict[st
     except ValueError:
         raise HTTPException(status_code=404, detail="Book project not found")
     return {"ok": True, "project": proj}
+
+
+@router.post("/{project_id}/style-profile")
+async def update_book_style_profile(project_id: str, req: UpdateStyleProfileRequest) -> Dict[str, Any]:
+    if not book_ledger.get_project(project_id):
+        raise HTTPException(status_code=404, detail="Book project not found")
+    try:
+        updated = book_ledger.update_project_style_profile(project_id, req.style_profile_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {
+        "ok": True,
+        "project": updated,
+        "active_style_profile": book_ledger.get_active_style_profile(project_id).to_dict(),
+    }
 
 
 @router.post("/{project_id}/module")
@@ -403,7 +432,19 @@ async def test_style_lint(project_id: str, req: StyleLintRequest) -> Dict[str, A
         is_final_beat=req.is_final_beat,
         is_narrative=req.is_narrative,
     )
-    return {"ok": True, "lint": res.to_dict()}
+    cat = proj["book_category"] if proj else DEFAULT_BOOK_CATEGORY
+    mod_id = proj["genre_module"] if proj else DEFAULT_GENRE_MODULE
+    prof = book_ledger.get_active_style_profile(project_id if proj else None)
+    guides = book_ledger.get_matching_style_guides(cat, mod_id, enabled_only=True)
+    style_res = evaluate_author_style_gate(
+        req.text,
+        profile=prof,
+        matching_guides=guides,
+        book_category=cat,
+        genre_module_id=mod_id,
+        is_narrative=req.is_narrative,
+    )
+    return {"ok": True, "lint": res.to_dict(), "author_style": style_res.to_dict()}
 
 
 @router.get("/{project_id}/export")

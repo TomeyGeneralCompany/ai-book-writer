@@ -9,7 +9,7 @@ from fastapi import FastAPI, Request, status
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 
 from .qwen_controller import ControllerPolicyError, QwenBackendError, qwen_controller
-from .routers import books, controller, studio_ui
+from .routers import books, controller, studio_ui, style
 
 BRAND_DIR = Path(__file__).resolve().parent / "brand"
 
@@ -89,4 +89,5 @@ async def root_redirect():
 
 app.include_router(controller.router, prefix="/api/v1", tags=["controller"])
 app.include_router(books.router, prefix="/api/v1", tags=["books"])
+app.include_router(style.router, prefix="/api/v1", tags=["style"])
 app.include_router(studio_ui.router, tags=["studio"])

@@ -72,6 +72,14 @@ from .lotus_context import (
     sha256_text,
     verify_beat_grounding,
 )
+from .style_profiles import (
+    AuthorStyleGateResult,
+    AuthorStyleProfile,
+    DEFAULT_OWNER_PROFILE_ID,
+    StyleGuide,
+    evaluate_author_style_gate,
+    render_style_directives_block,
+)
 from .style_gate import (
     StyleGateResult,
     StyleGateRules,
@@ -355,6 +363,8 @@ class ControllerPolicy:
     ban_nonfinal_wrapup: bool = True
     ban_meta_preamble: bool = True
     sentence_review_enabled: bool = True
+    enforce_author_style_gate: bool = True
+    active_style_profile_id: str = DEFAULT_OWNER_PROFILE_ID
     voice_sample: str = ""
     allowed_stages: Tuple[BookStage, ...] = (
         *STAGE_ORDER,
@@ -423,6 +433,8 @@ class ControllerPolicy:
             ban_nonfinal_wrapup=bool(cfg.get("ban_nonfinal_wrapup", True)),
             ban_meta_preamble=bool(cfg.get("ban_meta_preamble", True)),
             sentence_review_enabled=bool(cfg.get("sentence_review_enabled", True)),
+            enforce_author_style_gate=bool(cfg.get("enforce_author_style_gate", True)),
+            active_style_profile_id=str(cfg.get("active_style_profile_id") or DEFAULT_OWNER_PROFILE_ID).strip(),
             voice_sample=str(cfg.get("voice_sample") or "").strip()[:3000],
         )
 
@@ -462,6 +474,8 @@ class ControllerPolicy:
             "ban_nonfinal_wrapup": self.ban_nonfinal_wrapup,
             "ban_meta_preamble": self.ban_meta_preamble,
             "sentence_review_enabled": self.sentence_review_enabled,
+            "enforce_author_style_gate": self.enforce_author_style_gate,
+            "active_style_profile_id": self.active_style_profile_id,
             "voice_sample": self.voice_sample,
         }
 
@@ -1874,6 +1888,36 @@ class QwenBookController:
     # Stage 4: WRITE -> pending_prose -> REVIEW (Style Gate) -> COMMIT + Auto-Ledger
     # ------------------------------------------------------------------
 
+    def resolve_style_context(
+        self,
+        *,
+        project_id: Optional[str] = None,
+        book_category: str = "nonfiction",
+        genre_module_id: str = "",
+        project_style_guide: str = "",
+        project_voice_sample: str = "",
+    ) -> Tuple[AuthorStyleProfile, List[StyleGuide], str, str]:
+        """Resolve active AuthorStyleProfile, matching field-scoped StyleGuides, voice excerpt, and prompt directives."""
+        profile = self.ledger.get_active_style_profile(project_id)
+        matching_guides = self.ledger.get_matching_style_guides(
+            book_category,
+            genre_module_id,
+            enabled_only=True,
+        )
+        effective_voice = (
+            (project_voice_sample or "").strip()
+            or (self.policy.voice_sample or "").strip()
+            or (profile.voice_excerpt or "").strip()
+        )
+        directives = render_style_directives_block(
+            profile=profile,
+            matching_guides=matching_guides,
+            book_category=book_category,
+            genre_module_id=genre_module_id,
+            project_style_guide=project_style_guide,
+        )
+        return profile, matching_guides, effective_voice, directives
+
     def build_beat_packet(self, project_id: str, beat_index: int) -> BeatContextPacket:
         """Assemble an immutable LOTUS-parity BeatContextPacket for a single beat.
 
@@ -1891,7 +1935,13 @@ class QwenBookController:
         min_words = max(100, min(1000, int(proj.get("min_words") or self.policy.min_words)))
         target_words = max(min_words, min(1200, int(proj.get("target_words") or self.policy.target_words)))
         anchor_words_goal = int(proj.get("prose_anchor_words") or self.policy.prose_anchor_words)
-        effective_voice = (str(proj.get("voice_sample") or "").strip() or self.policy.voice_sample).strip()
+        _prof, _guides, effective_voice, style_directives_text = self.resolve_style_context(
+            project_id=project_id,
+            book_category=mod.category,
+            genre_module_id=mod.id,
+            project_style_guide=str(proj.get("style_guide") or ""),
+            project_voice_sample=str(proj.get("voice_sample") or ""),
+        )
         is_narrative = bool(beat["is_narrative"]) and mod.is_narrative_default
 
         query_text = f"{proj['title']} Chapter {beat['chapter_number']} {beat['title']} {beat['objective']}"
@@ -1932,6 +1982,7 @@ class QwenBookController:
             target_words=target_words,
             is_narrative=is_narrative,
             voice_sample=effective_voice,
+            style_guide_override=style_directives_text,
             chapter_arc_summary=chapter_arc_summary,
             scoped_ledger_text=scoped_ledger_text,
             evidence_records=evidence_records,
@@ -1971,7 +2022,14 @@ class QwenBookController:
         mod = resolve_genre_module(proj.get("book_category"), proj.get("genre_module"), strict=False)
         min_words = packet.min_words
         target_words = packet.target_words
-        effective_voice = packet.voice_sample
+        active_profile, matching_guides, _eff_v, style_directives_text = self.resolve_style_context(
+            project_id=project_id,
+            book_category=mod.category,
+            genre_module_id=mod.id,
+            project_style_guide=str(proj.get("style_guide") or ""),
+            project_voice_sample=str(proj.get("voice_sample") or ""),
+        )
+        effective_voice = packet.voice_sample or _eff_v
         rules = self.policy.style_rules(min_words_override=min_words)
         rules.ban_narrative_bullets = bool(self.policy.ban_narrative_bullets and mod.ban_narrative_bullets)
         rules.ban_discipline_signposting = bool(self.policy.ban_discipline_signposting and mod.ban_discipline_signposting)
@@ -2001,6 +2059,8 @@ class QwenBookController:
                     f"WORD FLOOR: AT LEAST {packet.min_words} words (target {packet.min_words}-{packet.target_words} words).",
                     packet.module_constraints_text,
                 ]
+                if style_directives_text:
+                    header_parts.append(style_directives_text)
                 if packet.voice_sample:
                     header_parts.append(f"TARGET HUMAN VOICE SAMPLE:\n{packet.voice_sample}")
                 full_prompt = _build_edit_in_place_prompt(
@@ -2091,10 +2151,20 @@ class QwenBookController:
             )
             # DETERMINISTIC REVIEW GATE 3: Hardcoded Editorial Standards Gate
             editorial_res = verify_editorial_output(candidate_prose)
+            # DETERMINISTIC REVIEW GATE 4: Author Style Profile & Field-Scoped Style Guide Gate
+            author_style_res = evaluate_author_style_gate(
+                candidate_prose,
+                profile=active_profile,
+                matching_guides=matching_guides,
+                book_category=mod.category,
+                genre_module_id=mod.id,
+                is_narrative=is_narrative,
+            )
+            style_ok = True if not self.policy.enforce_author_style_gate else author_style_res.passed
             last_lint = lint_res
             last_grounding = grounding_res
             last_editorial = editorial_res
-            combined_passed = bool(lint_res.passed and grounding_res.passed and editorial_res.passed)
+            combined_passed = bool(lint_res.passed and grounding_res.passed and editorial_res.passed and style_ok)
             history.append(
                 {
                     "attempt": attempt,
@@ -2104,12 +2174,16 @@ class QwenBookController:
                     "grounding_passed": grounding_res.passed,
                     "grounding_violations": [v.code for v in grounding_res.violations],
                     "editorial_passed": editorial_res.passed,
+                    "author_style_passed": style_ok,
+                    "author_style_score": author_style_res.style_match_score,
+                    "author_style_violations": [v.code for v in author_style_res.violations],
                 }
             )
 
             if combined_passed:
                 lint_payload = lint_res.to_dict()
                 lint_payload["grounding"] = grounding_res.to_dict()
+                lint_payload["author_style"] = author_style_res.to_dict()
                 lint_payload["packet_sha256"] = packet.packet_sha256
                 committed_beat = self.ledger.commit_beat(
                     project_id,
@@ -2175,6 +2249,7 @@ class QwenBookController:
                     "ledger_entries_added": extracted_count,
                     "lint_report": lint_payload,
                     "grounding_report": grounding_res.to_dict(),
+                    "author_style_report": author_style_res.to_dict(),
                     "sentence_review": sentence_review_summary,
                     "attempt_history": history,
                 }
@@ -2183,6 +2258,7 @@ class QwenBookController:
                 [v.code for v in lint_res.violations]
                 + [v.code for v in grounding_res.violations]
                 + [v.code for v in editorial_res.violations]
+                + ([] if style_ok else [v.code for v in author_style_res.violations])
             )
             codes = ", ".join(all_codes)
             repairs = [
@@ -2191,6 +2267,7 @@ class QwenBookController:
                     lint_res.repair_instructions,
                     grounding_res.repair_instructions,
                     editorial_res.internal_repair,
+                    "" if style_ok else author_style_res.repair_instructions,
                 )
                 if r
             ]
@@ -2379,14 +2456,24 @@ class QwenBookController:
         rules.ban_narrative_bullets = bool(self.policy.ban_narrative_bullets and mod.ban_narrative_bullets)
         rules.ban_discipline_signposting = bool(self.policy.ban_discipline_signposting and mod.ban_discipline_signposting)
         is_narrative = bool(beat["is_narrative"]) and mod.is_narrative_default
+        active_profile, matching_guides, effective_voice, style_directives_text = self.resolve_style_context(
+            project_id=project_id,
+            book_category=mod.category,
+            genre_module_id=mod.id,
+            project_style_guide=str(proj.get("style_guide") or ""),
+            project_voice_sample=str(proj.get("voice_sample") or ""),
+        )
         locked_ledger = self.ledger.render_locked_ledger_prompt(project_id)
         edit_format_rule = (
             "Return ONLY the revised prose in continuous paragraphs with zero em dashes, zero bullets, zero filler openers, and zero preamble."
             if is_narrative
             else "Return ONLY the revised text directly (structured step lists allowed where helpful) with zero em dashes, zero filler openers, and zero preamble."
         )
+        voice_block = f"TARGET HUMAN VOICE SAMPLE:\n{effective_voice[:1500]}\n\n" if effective_voice else ""
         prompt = (
             f"{module_block}\n"
+            f"{style_directives_text}\n\n"
+            f"{voice_block}"
             f"EDIT INSTRUCTIONS: {instructions.strip()}\n"
             f"MINIMUM WORD FLOOR: {min_words} words.\n"
             f"LOCKED CANON LEDGER:\n{locked_ledger}\n\n"
@@ -2419,7 +2506,16 @@ class QwenBookController:
             evidence_quotes=evidence_quotes,
         )
         editorial_res = verify_editorial_output(revised)
-        if not lint_res.passed or not grounding_res.passed or not editorial_res.passed:
+        author_style_res = evaluate_author_style_gate(
+            revised,
+            profile=active_profile,
+            matching_guides=matching_guides,
+            book_category=mod.category,
+            genre_module_id=mod.id,
+            is_narrative=is_narrative,
+        )
+        style_ok = True if not self.policy.enforce_author_style_gate else author_style_res.passed
+        if not lint_res.passed or not grounding_res.passed or not editorial_res.passed or not style_ok:
             rej_event = (
                 "editorial_rejected"
                 if not editorial_res.passed
@@ -2428,7 +2524,11 @@ class QwenBookController:
             rej_msg = (
                 (editorial_res.public_message or PUBLIC_REFUSAL_MESSAGE)
                 if not editorial_res.passed
-                else "Edit rejected by Style/Grounding Gate; original committed prose preserved."
+                else (
+                    author_style_res.repair_instructions
+                    if not style_ok and lint_res.passed and grounding_res.passed
+                    else "Edit rejected by Style/Grounding Gate; original committed prose preserved."
+                )
             )
             self.ledger.record_event(
                 task_id=f"edit:{project_id}:{beat_index}",
@@ -2437,7 +2537,7 @@ class QwenBookController:
                 event=rej_event,
                 input_text=beat["prose"],
                 output_text=revised,
-                detail=rej_msg,
+                detail=rej_msg[:400],
             )
             return {
                 "ok": False,
@@ -2445,15 +2545,18 @@ class QwenBookController:
                 "beat_index": beat_index,
                 "lint_report": lint_res.to_dict(),
                 "grounding_report": grounding_res.to_dict(),
+                "author_style_report": author_style_res.to_dict(),
                 "error": rej_msg,
             }
 
+        edit_lint_payload = lint_res.to_dict()
+        edit_lint_payload["author_style"] = author_style_res.to_dict()
         committed = self.ledger.commit_beat(
             project_id,
             beat_index,
             prose=revised,
             attempts=int(beat.get("attempts") or 1),
-            lint_report=lint_res.to_dict(),
+            lint_report=edit_lint_payload,
         )
         self.ledger.mark_gate_passed(project_id, BookStage.EDIT.value, auto_approve=True)
         self.ledger.record_event(
@@ -2471,7 +2574,8 @@ class QwenBookController:
             "beat_index": beat_index,
             "word_count": lint_res.word_count,
             "beat": committed,
-            "lint_report": lint_res.to_dict(),
+            "lint_report": edit_lint_payload,
+            "author_style_report": author_style_res.to_dict(),
         }
 
     async def run_continuity_audit(
@@ -2984,7 +3088,11 @@ class QwenBookController:
         last_lint = None
         last_sr = None
         used_model = model or self.policy.default_model
-        voice_anchor = self.policy.voice_sample.strip()
+        active_profile, matching_guides, voice_anchor, style_directives_text = self.resolve_style_context(
+            project_id=None,
+            book_category=(active_mod.category if active_mod else "nonfiction"),
+            genre_module_id=(active_mod.id if active_mod else ""),
+        )
 
         for attempt in range(1, max_retries + 1):
             base_header = (
@@ -2996,6 +3104,8 @@ class QwenBookController:
             )
             if active_mod:
                 base_header += f"\n{format_module_constraints_prompt(active_mod)}\n"
+            if style_directives_text:
+                base_header += f"\n{style_directives_text}\n"
             if voice_anchor:
                 base_header += f"\nTARGET HUMAN VOICE SAMPLE (match this natural cadence):\n{voice_anchor[:1500]}\n"
 
@@ -3049,7 +3159,16 @@ class QwenBookController:
                 is_narrative=(active_mod.is_narrative_default if active_mod else True),
             )
             editorial_res = verify_editorial_output(prose)
-            qt_passed = bool(lint_res.passed and editorial_res.passed)
+            author_style_res = evaluate_author_style_gate(
+                prose,
+                profile=active_profile,
+                matching_guides=matching_guides,
+                book_category=(active_mod.category if active_mod else "nonfiction"),
+                genre_module_id=(active_mod.id if active_mod else ""),
+                is_narrative=(active_mod.is_narrative_default if active_mod else True),
+            )
+            style_ok = True if not self.policy.enforce_author_style_gate else author_style_res.passed
+            qt_passed = bool(lint_res.passed and editorial_res.passed and style_ok)
             last_lint = lint_res
             history.append(
                 {
@@ -3058,6 +3177,9 @@ class QwenBookController:
                     "passed": qt_passed,
                     "violations": [v.code for v in lint_res.violations],
                     "editorial_passed": editorial_res.passed,
+                    "author_style_passed": style_ok,
+                    "author_style_score": author_style_res.style_match_score,
+                    "author_style_violations": [v.code for v in author_style_res.violations],
                 }
             )
             if qt_passed:
@@ -3068,7 +3190,7 @@ class QwenBookController:
                     event="final_accepted",
                     input_text=chosen_topic,
                     output_text=prose,
-                    detail=f"Clearance gate PASSED ({lint_res.word_count}w >= {floor}w floor) on attempt {attempt} [{used_model}].",
+                    detail=f"Clearance gate PASSED ({lint_res.word_count}w >= {floor}w floor, style {author_style_res.style_match_score}/100) on attempt {attempt} [{used_model}].",
                 )
                 return {
                     "ok": True,
@@ -3082,11 +3204,16 @@ class QwenBookController:
                     "attempts": attempt,
                     "prose": prose,
                     "lint_report": lint_res.to_dict(),
+                    "author_style_report": author_style_res.to_dict(),
                     "sentence_review": sentence_review_summary,
                     "attempt_history": history,
                 }
             repair_block = "\n\n".join(
-                r for r in (lint_res.repair_instructions, editorial_res.internal_repair) if r
+                r for r in (
+                    lint_res.repair_instructions,
+                    editorial_res.internal_repair,
+                    "" if style_ok else author_style_res.repair_instructions,
+                ) if r
             )
             use_edit_in_place = _can_edit_in_place(
                 prose,

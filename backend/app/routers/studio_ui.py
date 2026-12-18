@@ -627,6 +627,7 @@ STUDIO_HTML = r"""<!DOCTYPE html>
         <button class="nav-btn" data-tab="books" onclick="switchTab('books')">Book Pipeline</button>
         <button class="nav-btn" data-tab="ledger" onclick="switchTab('ledger')">Rolling Ledger</button>
         <button class="nav-btn" data-tab="controller" onclick="switchTab('controller')">Controller &amp; Voice</button>
+        <button class="nav-btn" data-tab="style" onclick="switchTab('style')">Style Gates &amp; Guides</button>
         <button class="nav-btn" data-tab="receipts" onclick="switchTab('receipts')">Receipts &amp; Audit</button>
       </nav>
 
@@ -903,6 +904,17 @@ STUDIO_HTML = r"""<!DOCTYPE html>
                 </label>
               </div>
               <div id="bookModuleSpec" class="module-spec-box"></div>
+              <div class="grid-2" style="margin-top:10px;align-items:end;">
+                <label class="field">
+                  <span>Book Author Style Profile (Default: Owner Voice)</span>
+                  <select id="bookStyleProfileSelect"></select>
+                </label>
+                <div class="row" style="justify-content:flex-end;">
+                  <button type="button" class="btn small secondary" onclick="saveBookStyleProfile()">Apply Style Profile</button>
+                  <button type="button" class="btn small secondary" onclick="switchTab('style')">Manage Guides</button>
+                </div>
+              </div>
+              <div id="bookActiveStyleGuides" class="status-kv" style="margin-top:6px;"></div>
             </div>
 
             <div class="subcard">
@@ -1115,6 +1127,7 @@ STUDIO_HTML = r"""<!DOCTYPE html>
               <label class="check"><input id="cfgBanFillers" type="checkbox" /> Ban AI Filler Openers</label>
               <label class="check"><input id="cfgBanBullets" type="checkbox" /> Ban Bullets in Narrative</label>
               <label class="check"><input id="cfgBanWrapup" type="checkbox" /> Strict No Wrap-Up (Non-Final Beats)</label>
+              <label class="check"><input id="cfgEnforceAuthorStyle" type="checkbox" /> Enforce Author Style &amp; Field Style-Guide Gate</label>
             </div>
           </div>
 
@@ -1154,6 +1167,188 @@ STUDIO_HTML = r"""<!DOCTYPE html>
           </div>
         </div>
       </section>
+
+      <!-- TAB 6: STYLE GATES & FIELD-SCOPED GUIDES -->
+      <section id="tab-style" class="tab-pane">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Author Style Profiles &amp; Field-Scoped Style Guides</h2>
+              <p class="panel-sub">Owner voice is calibrated and active by default. Other authors can extract a custom profile from their own works, and you can attach deterministic Style Guides scoped to any combination of the 32 writing fields.</p>
+            </div>
+            <button class="btn small" onclick="loadStyleStudio()">Refresh Style Gate</button>
+          </div>
+
+          <div class="subcard">
+            <h3>1. Author Style Profiles</h3>
+            <p class="panel-sub">The active Author Style Profile sets the default cadence, register, contraction/exclamation ceilings, and voice anchor for every book unless overridden per book.</p>
+            <div id="styleProfilesList" style="display:flex;flex-direction:column;gap:8px;"></div>
+            <hr style="border:none;border-top:1px solid var(--line);margin:10px 0;" />
+            <h4>Extract Custom Author Style from Works (Paste or Upload .txt / .md / .pdf)</h4>
+            <div class="grid-3">
+              <label class="field">
+                <span>Author / Profile Name</span>
+                <input id="extProfName" type="text" placeholder="e.g., Buyer House Voice" />
+              </label>
+              <label class="field">
+                <span>Short Description</span>
+                <input id="extProfDesc" type="text" placeholder="e.g., Crisp historical essays with formal cadence" />
+              </label>
+              <label class="field">
+                <span>Upload Sample Work (.txt, .md, .pdf)</span>
+                <input id="extProfFile" type="file" accept=".txt,.md,.pdf,text/plain,text/markdown,application/pdf" />
+              </label>
+            </div>
+            <label class="field">
+              <span>Or Paste Author Sample Prose (minimum 80 words; more works = sharper calibration)</span>
+              <textarea id="extProfText" style="min-height:105px;" placeholder="Paste representative chapters, essays, or pages from the author's own published works..."></textarea>
+            </label>
+            <div class="grid-3">
+              <label class="field">
+                <span>Extra Style Directives (optional)</span>
+                <input id="extProfDirectives" type="text" placeholder="e.g., Maintain dry institutional tone; avoid slang." />
+              </label>
+              <label class="field">
+                <span>Forbidden Phrases (comma-separated)</span>
+                <input id="extProfForbidden" type="text" placeholder="e.g., buckle up, game-changer" />
+              </label>
+              <label class="field">
+                <span>Preferred Terms (comma-separated)</span>
+                <input id="extProfPreferred" type="text" placeholder="e.g., covenant, institutional, ledger" />
+              </label>
+            </div>
+            <div class="row" style="justify-content:space-between;margin-top:6px;">
+              <label class="check"><input id="extProfActivate" type="checkbox" checked /> Activate extracted profile immediately as global default</label>
+              <button type="button" class="btn primary small" onclick="extractStyleProfile()">Extract &amp; Save Author Profile</button>
+            </div>
+          </div>
+
+          <div class="subcard">
+            <h3>2. Field-Scoped Style Guides</h3>
+            <p class="panel-sub">Attach custom Style Guides and choose the exact writing fields they govern. Guides are enforced deterministically during drafting, editing, and clearance tests whenever a book matches their selected fields.</p>
+            <div id="styleGuidesList" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;"></div>
+            <hr style="border:none;border-top:1px solid var(--line);margin:10px 0;" />
+            <h4>Add or Upload a Field-Scoped Style Guide</h4>
+            <div class="grid-3">
+              <label class="field">
+                <span>Style Guide Name</span>
+                <input id="sgName" type="text" placeholder="e.g., Reformed &amp; Austrian Treatise Guide" />
+              </label>
+              <label class="field">
+                <span>Scope Mode</span>
+                <select id="sgScopeMode" onchange="toggleGuideFieldPicker()">
+                  <option value="fields" selected>Selected Writing Fields Only</option>
+                  <option value="nonfiction">All 16 Nonfiction Fields</option>
+                  <option value="fiction">All 16 Fiction Fields</option>
+                  <option value="all">All 32 Writing Fields (Global)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Priority (lower runs first)</span>
+                <input id="sgPriority" type="number" min="0" max="1000" value="10" />
+              </label>
+            </div>
+            <div class="grid-2">
+              <label class="field">
+                <span>Description</span>
+                <input id="sgDesc" type="text" placeholder="Short summary of what this style guide governs..." />
+              </label>
+              <label class="field">
+                <span>Optional Style Guide File (.txt, .md, .pdf)</span>
+                <input id="sgFileInput" type="file" accept=".txt,.md,.pdf,text/plain,text/markdown,application/pdf" />
+              </label>
+            </div>
+            <div id="sgFieldsWrap" style="border:1px solid var(--line);border-radius:10px;padding:10px;background:rgba(255,255,255,0.02);">
+              <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+                <span style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;color:var(--muted);">Select Writing Fields This Style Guide Applies To</span>
+                <div class="row">
+                  <button type="button" class="btn small secondary" onclick="selectGuideFields('nonfiction')">All Nonfiction</button>
+                  <button type="button" class="btn small secondary" onclick="selectGuideFields('fiction')">All Fiction</button>
+                  <button type="button" class="btn small secondary" onclick="selectGuideFields('none')">Clear</button>
+                </div>
+              </div>
+              <div class="grid-2">
+                <div>
+                  <div style="font-size:12px;font-weight:700;margin-bottom:6px;color:var(--accent);">Nonfiction Fields (16)</div>
+                  <div id="sgFieldsNonfiction" style="display:grid;grid-template-columns:1fr;gap:4px;max-height:220px;overflow-y:auto;"></div>
+                </div>
+                <div>
+                  <div style="font-size:12px;font-weight:700;margin-bottom:6px;color:var(--accent);">Fiction Fields (16)</div>
+                  <div id="sgFieldsFiction" style="display:grid;grid-template-columns:1fr;gap:4px;max-height:220px;overflow-y:auto;"></div>
+                </div>
+              </div>
+            </div>
+            <label class="field">
+              <span>Style Guide Rules &amp; Editorial Directives</span>
+              <textarea id="sgRulesText" style="min-height:95px;" placeholder="Write or paste explicit rules for diction, framing, argument structure, citations, tone, or house style..."></textarea>
+            </label>
+            <div class="grid-2">
+              <label class="field">
+                <span>Forbidden Phrases (comma-separated, hard gate)</span>
+                <input id="sgForbidden" type="text" placeholder="e.g., lived experience, late-stage capitalism, buckle up" />
+              </label>
+              <label class="field">
+                <span>Required Terms (comma-separated, at least one required if set)</span>
+                <input id="sgRequired" type="text" placeholder="e.g., institution, capital" />
+              </label>
+            </div>
+            <div class="grid-3">
+              <label class="field">
+                <span>Max Contractions / 1k words (optional)</span>
+                <input id="sgMaxContractions" type="number" step="0.5" min="0" max="100" placeholder="leave blank to inherit" />
+              </label>
+              <label class="field">
+                <span>Max Exclamations / 1k words (optional)</span>
+                <input id="sgMaxExclamations" type="number" step="0.5" min="0" max="100" placeholder="leave blank to inherit" />
+              </label>
+              <label class="field">
+                <span>Min Sentence Burstiness CV (optional, e.g. 0.25)</span>
+                <input id="sgMinSentCv" type="number" step="0.05" min="0" max="1" placeholder="leave blank to inherit" />
+              </label>
+            </div>
+            <div class="grid-3">
+              <label class="field">
+                <span>Min Avg Sentence Words (optional)</span>
+                <input id="sgMinSentWords" type="number" step="1" min="5" max="45" placeholder="inherit" />
+              </label>
+              <label class="field">
+                <span>Max Avg Sentence Words (optional)</span>
+                <input id="sgMaxSentWords" type="number" step="1" min="10" max="60" placeholder="inherit" />
+              </label>
+              <div style="display:flex;flex-direction:column;gap:6px;justify-content:center;">
+                <label class="check"><input id="sgForbidFirstPerson" type="checkbox" /> Forbid First-Person Narration (I / my / we)</label>
+                <label class="check"><input id="sgForbidSecondPerson" type="checkbox" /> Forbid Second-Person Address (you / your)</label>
+              </div>
+            </div>
+            <div class="row" style="justify-content:flex-end;margin-top:8px;">
+              <button type="button" class="btn primary small" onclick="saveStyleGuide()">Save Field-Scoped Style Guide</button>
+            </div>
+          </div>
+
+          <div class="subcard">
+            <h3>3. Live Style Gate Evaluator</h3>
+            <p class="panel-sub">Test any prose excerpt against the active Author Style Profile plus all enabled Style Guides matching a chosen writing field.</p>
+            <div class="grid-2">
+              <label class="field">
+                <span>Writing Field to Test</span>
+                <select id="evalStyleField"></select>
+              </label>
+              <label class="field">
+                <span>Author Style Profile</span>
+                <select id="evalStyleProfile"></select>
+              </label>
+            </div>
+            <label class="field">
+              <span>Prose Sample to Evaluate</span>
+              <textarea id="evalStyleText" style="min-height:110px;" placeholder="Paste a beat or paragraph to score and run through the deterministic Author Style &amp; Field Style-Guide Gate..."></textarea>
+            </label>
+            <div class="row" style="justify-content:flex-end;">
+              <button type="button" class="btn primary small" onclick="runStyleGateEval()">Evaluate Style Gate</button>
+            </div>
+            <div id="evalStyleOutput" class="status-kv" style="margin-top:8px;">Run an evaluation to see Style Match Score, applied field guides, stylometric metrics, and any violations.</div>
+          </div>
+        </div>
+      </section>
     </main>
   </div>
 
@@ -1173,6 +1368,10 @@ const state = {
   activeBeatIndex: null,
   deleteArmedId: null,
   pollTick: 0,
+  styleProfiles: [],
+  styleGuides: [],
+  styleFields: { nonfiction: [], fiction: [] },
+  activeStyleProfileId: 'tomey_owner_default',
   logs: [],
 };
 
@@ -1203,6 +1402,7 @@ function switchTab(name) {
   if (name === "ledger") loadLedger();
   if (name === "receipts") loadReceipts();
   if (name === "books") loadBooks();
+  if (name === "style") loadStyleStudio();
 }
 
 async function api(url, opts = {}) {
@@ -1334,6 +1534,8 @@ async function loadConfigForm() {
     document.getElementById("cfgBanFillers").checked = config.ban_filler_openers !== false;
     document.getElementById("cfgBanBullets").checked = config.ban_narrative_bullets !== false;
     document.getElementById("cfgBanWrapup").checked = config.ban_nonfinal_wrapup !== false;
+    const enfEl = document.getElementById("cfgEnforceAuthorStyle");
+    if (enfEl) enfEl.checked = config.enforce_author_style_gate !== false;
     document.getElementById("cfgVoiceSample").value = config.voice_sample || "";
   } catch (err) {
     showToast("Failed to load config: " + err.message, true);
@@ -1367,6 +1569,7 @@ async function saveControllerConfig() {
     ban_filler_openers: document.getElementById("cfgBanFillers").checked,
     ban_narrative_bullets: document.getElementById("cfgBanBullets").checked,
     ban_nonfinal_wrapup: document.getElementById("cfgBanWrapup").checked,
+    enforce_author_style_gate: document.getElementById("cfgEnforceAuthorStyle") ? document.getElementById("cfgEnforceAuthorStyle").checked : true,
     voice_sample: document.getElementById("cfgVoiceSample").value,
   };
   try {
@@ -1810,7 +2013,10 @@ function renderBookWorkspace(data) {
     `<strong>Words:</strong> ${(p.total_words || 0).toLocaleString()} / ${(p.total_target_words || (p.target_beats * p.target_words)).toLocaleString()} &middot; ` +
     `<strong>Floor:</strong> ${p.min_words}&ndash;${p.target_words}w/beat &middot; ` +
     `<strong>Mode:</strong> <span class="badge">${escapeHtml(p.research_mode || "assisted_research")}</span></div>` +
-    `<div><strong>Autopilot:</strong> ${escapeHtml(ap.status || "idle")} ${ap.running ? "(RUNNING)" : ""} ${ap.error ? " — " + escapeHtml(ap.error) : ""}</div>`;
+    `<div><strong>Autopilot:</strong> ${escapeHtml(ap.status || "idle")} ${ap.running ? "(RUNNING)" : ""} ${ap.error ? " — " + escapeHtml(ap.error) : ""}</div>` +
+    `<div><strong>Author Style:</strong> <span class="badge">${escapeHtml((data.active_style_profile && data.active_style_profile.name) || "Owner Default")}</span> &middot; <strong>Matching Field Guides:</strong> ${(data.matching_style_guides || []).length}</div>`;
+
+  renderBookStyleControls(p, data.active_style_profile || null, data.matching_style_guides || []);
 
   renderResearchDossier(p, data.source_coverage || null, data.source_documents || [], data.evidence_archive || []);
 
@@ -2320,7 +2526,401 @@ async function loadReceipts() {
 
 async function refreshAll() {
   await loadModules();
-  await Promise.all([loadStatus(), loadConfigForm(), loadBooks(), loadReceipts()]);
+  await Promise.all([loadStatus(), loadConfigForm(), loadStyleStudio(), loadBooks(), loadReceipts()]);
+}
+
+
+function splitCsvList(val) {
+  return String(val || "").split(",").map(s => s.trim()).filter(Boolean);
+}
+
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const raw = String(reader.result || "");
+      const idx = raw.indexOf(",");
+      resolve(idx >= 0 ? raw.slice(idx + 1) : raw);
+    };
+    reader.onerror = () => reject(new Error("Failed to read file"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function fieldLabelById(fid) {
+  const all = [...(state.styleFields.nonfiction || []), ...(state.styleFields.fiction || [])];
+  const found = all.find(m => m.id === fid);
+  return found ? found.label : fid;
+}
+
+function renderBookStyleControls(project, activeProfile, matchingGuides) {
+  const sel = document.getElementById("bookStyleProfileSelect");
+  if (sel) {
+    const profiles = state.styleProfiles || [];
+    const currentId = project.style_profile_id || "";
+    const opts = [`<option value="">Use Global Active Default (${escapeHtml(activeProfile ? activeProfile.name : "Owner Default")})</option>`];
+    profiles.forEach(pr => {
+      const selected = currentId === pr.id ? " selected" : "";
+      opts.push(`<option value="${escapeHtml(pr.id)}"${selected}>${escapeHtml(pr.name)}${pr.is_builtin ? " [Owner Default]" : ""}</option>`);
+    });
+    sel.innerHTML = opts.join("");
+  }
+  const box = document.getElementById("bookActiveStyleGuides");
+  if (box) {
+    if (!matchingGuides || !matchingGuides.length) {
+      box.innerHTML = `<strong>Active Field Style Guides:</strong> None attached to this field yet (Author Style Profile gate still enforces voice cadence &amp; register).`;
+    } else {
+      const names = matchingGuides.map(g => `<span class="badge">${escapeHtml(g.name)} (${escapeHtml(g.scope_mode)})</span>`).join(" ");
+      box.innerHTML = `<strong>Active Field Style Guides (${matchingGuides.length}):</strong> ${names}`;
+    }
+  }
+}
+
+async function saveBookStyleProfile() {
+  if (!state.activeBook) return;
+  const sel = document.getElementById("bookStyleProfileSelect");
+  const profileId = sel ? sel.value : "";
+  try {
+    await api(`/api/v1/books/${encodeURIComponent(state.activeBook.id)}/style-profile`, {
+      method: "POST",
+      body: JSON.stringify({ style_profile_id: profileId }),
+    });
+    showToast("Book author style profile updated.");
+    await loadSelectedBook();
+  } catch (err) {
+    showToast("Update book style profile failed: " + err.message, true);
+  }
+}
+
+async function loadStyleStudio() {
+  try {
+    const [profRes, guideRes] = await Promise.all([
+      api("/api/v1/style/profiles"),
+      api("/api/v1/style/guides"),
+    ]);
+    state.styleProfiles = profRes.profiles || [];
+    state.activeStyleProfileId = profRes.active_style_profile_id || profRes.default_owner_profile_id || "tomey_owner_default";
+    state.styleGuides = guideRes.guides || [];
+    state.styleFields = guideRes.fields || { nonfiction: [], fiction: [] };
+    renderStyleProfiles();
+    renderStyleGuideFieldCheckboxes();
+    renderStyleGuides();
+    renderEvalStyleSelectors();
+  } catch (err) {
+    showToast("Failed to load Style Gates & Guides: " + err.message, true);
+  }
+}
+
+function renderStyleProfiles() {
+  const el = document.getElementById("styleProfilesList");
+  if (!el) return;
+  if (!state.styleProfiles.length) {
+    el.innerHTML = `<div style="font-size:13px;color:var(--muted);">No author style profiles found.</div>`;
+    return;
+  }
+  el.innerHTML = state.styleProfiles.map(p => {
+    const isActive = p.id === state.activeStyleProfileId || p.is_active;
+    const stats = `Avg sentence: ${p.target_avg_sentence_words}w (band ${p.min_avg_sentence_words ?? "-"}-${p.max_avg_sentence_words ?? "-"}) · Contractions ≤ ${p.max_contractions_per_1k ?? "-"}/1k · Exclamations ≤ ${p.max_exclamations_per_1k ?? "-"}/1k`;
+    return (
+      `<div class="beat-row" style="cursor:default;display:flex;justify-content:space-between;align-items:center;gap:12px;">` +
+      `<div>` +
+      `<div><strong>${escapeHtml(p.name)}</strong> ` +
+      (p.is_builtin ? `<span class="badge">OWNER DEFAULT</span> ` : "") +
+      (isActive ? `<span class="badge ok">ACTIVE</span>` : "") +
+      `</div>` +
+      `<div style="font-size:12px;color:var(--muted);margin-top:2px;">${escapeHtml(p.description || "")}</div>` +
+      `<div style="font-size:11px;color:var(--muted);margin-top:2px;">${escapeHtml(stats)}</div>` +
+      `</div>` +
+      `<div class="row">` +
+      (!isActive ? `<button type="button" class="btn small primary" onclick="activateStyleProfile('${escapeHtml(p.id)}')">Activate</button>` : "") +
+      (!p.is_builtin ? `<button type="button" class="btn small secondary" onclick="deleteStyleProfile('${escapeHtml(p.id)}')">Delete</button>` : "") +
+      `</div>` +
+      `</div>`
+    );
+  }).join("");
+}
+
+function renderStyleGuideFieldCheckboxes() {
+  const nf = document.getElementById("sgFieldsNonfiction");
+  const fic = document.getElementById("sgFieldsFiction");
+  if (!nf || !fic) return;
+  if (nf.childElementCount > 0 && fic.childElementCount > 0) return;
+  nf.innerHTML = (state.styleFields.nonfiction || []).map(m =>
+    `<label class="check" style="font-size:12px;"><input type="checkbox" class="sg-field-cb" data-cat="nonfiction" value="${escapeHtml(m.id)}" /> ${escapeHtml(m.label)}</label>`
+  ).join("");
+  fic.innerHTML = (state.styleFields.fiction || []).map(m =>
+    `<label class="check" style="font-size:12px;"><input type="checkbox" class="sg-field-cb" data-cat="fiction" value="${escapeHtml(m.id)}" /> ${escapeHtml(m.label)}</label>`
+  ).join("");
+  toggleGuideFieldPicker();
+}
+
+function toggleGuideFieldPicker() {
+  const mode = (document.getElementById("sgScopeMode") || {}).value || "fields";
+  const wrap = document.getElementById("sgFieldsWrap");
+  if (wrap) wrap.style.display = mode === "fields" ? "block" : "none";
+}
+
+function selectGuideFields(which) {
+  document.querySelectorAll(".sg-field-cb").forEach(cb => {
+    if (which === "none") cb.checked = false;
+    else if (cb.dataset.cat === which) cb.checked = true;
+  });
+}
+
+function renderStyleGuides() {
+  const el = document.getElementById("styleGuidesList");
+  if (!el) return;
+  if (!state.styleGuides.length) {
+    el.innerHTML = `<div style="font-size:13px;color:var(--muted);">No custom Style Guides yet. Add one below and pick the exact writing fields it applies to.</div>`;
+    return;
+  }
+  el.innerHTML = state.styleGuides.map(g => {
+    const scopeText = g.scope_mode === "fields"
+      ? (g.applied_fields || []).map(fieldLabelById).join(", ")
+      : g.scope_mode.toUpperCase() + " FIELDS";
+    const rulesMeta = [];
+    if ((g.forbidden_phrases || []).length) rulesMeta.push(`Forbidden: ${g.forbidden_phrases.length}`);
+    if ((g.required_terms || []).length) rulesMeta.push(`Required: ${g.required_terms.length}`);
+    if (g.forbid_first_person) rulesMeta.push("No 1st-person");
+    if (g.forbid_second_person) rulesMeta.push("No 2nd-person");
+    if (g.max_contractions_per_1k !== null && g.max_contractions_per_1k !== undefined) rulesMeta.push(`Contractions ≤ ${g.max_contractions_per_1k}/1k`);
+    if (g.min_sentence_cv !== null && g.min_sentence_cv !== undefined) rulesMeta.push(`Min CV ≥ ${g.min_sentence_cv}`);
+    return (
+      `<div class="beat-row" style="cursor:default;display:flex;justify-content:space-between;align-items:flex-start;gap:12px;">` +
+      `<div>` +
+      `<div><strong>${escapeHtml(g.name)}</strong> ` +
+      `<span class="badge ${g.enabled ? "ok" : "bad"}">${g.enabled ? "ENABLED" : "DISABLED"}</span> ` +
+      `<span class="badge">Priority ${g.priority}</span></div>` +
+      `<div style="font-size:12px;color:var(--muted);margin-top:2px;"><strong>Applies to:</strong> ${escapeHtml(scopeText || "None")}</div>` +
+      (g.description ? `<div style="font-size:12px;color:var(--muted);margin-top:2px;">${escapeHtml(g.description)}</div>` : "") +
+      (rulesMeta.length ? `<div style="font-size:11px;color:var(--muted);margin-top:2px;">${escapeHtml(rulesMeta.join(" · "))}</div>` : "") +
+      `</div>` +
+      `<div class="row">` +
+      `<button type="button" class="btn small secondary" onclick="toggleStyleGuide('${escapeHtml(g.id)}')">${g.enabled ? "Disable" : "Enable"}</button>` +
+      `<button type="button" class="btn small secondary" onclick="deleteStyleGuide('${escapeHtml(g.id)}')">Delete</button>` +
+      `</div>` +
+      `</div>`
+    );
+  }).join("");
+}
+
+function renderEvalStyleSelectors() {
+  const fieldSel = document.getElementById("evalStyleField");
+  if (fieldSel && fieldSel.options.length === 0) {
+    const nfOpts = (state.styleFields.nonfiction || []).map(m => `<option value="nonfiction::${escapeHtml(m.id)}">${escapeHtml(m.label)}</option>`).join("");
+    const ficOpts = (state.styleFields.fiction || []).map(m => `<option value="fiction::${escapeHtml(m.id)}">${escapeHtml(m.label)}</option>`).join("");
+    fieldSel.innerHTML = `<optgroup label="Nonfiction">${nfOpts}</optgroup><optgroup label="Fiction">${ficOpts}</optgroup>`;
+  }
+  const profSel = document.getElementById("evalStyleProfile");
+  if (profSel) {
+    const prev = profSel.value;
+    const opts = [`<option value="">Active Global Profile</option>`];
+    (state.styleProfiles || []).forEach(p => {
+      opts.push(`<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`);
+    });
+    profSel.innerHTML = opts.join("");
+    if (prev) profSel.value = prev;
+  }
+}
+
+async function extractStyleProfile() {
+  const name = document.getElementById("extProfName").value.trim();
+  if (!name) {
+    showToast("Enter a profile name before extracting style.", true);
+    return;
+  }
+  const fileEl = document.getElementById("extProfFile");
+  const file = fileEl && fileEl.files && fileEl.files[0] ? fileEl.files[0] : null;
+  let content_b64 = "";
+  let filename = "";
+  if (file) {
+    filename = file.name;
+    content_b64 = await fileToBase64(file);
+  }
+  const payload = {
+    name,
+    description: document.getElementById("extProfDesc").value.trim(),
+    works_text: document.getElementById("extProfText").value,
+    filename,
+    content_b64,
+    style_directives: document.getElementById("extProfDirectives").value.trim(),
+    forbidden_phrases: splitCsvList(document.getElementById("extProfForbidden").value),
+    preferred_terms: splitCsvList(document.getElementById("extProfPreferred").value),
+    activate: document.getElementById("extProfActivate").checked,
+  };
+  try {
+    const res = await api("/api/v1/style/profiles/extract", { method: "POST", body: JSON.stringify(payload) });
+    showToast(`Extracted Author Style Profile "${res.profile.name}".`);
+    document.getElementById("extProfName").value = "";
+    document.getElementById("extProfDesc").value = "";
+    document.getElementById("extProfText").value = "";
+    if (fileEl) fileEl.value = "";
+    await loadStyleStudio();
+  } catch (err) {
+    showToast("Extract style profile failed: " + err.message, true);
+  }
+}
+
+async function activateStyleProfile(profileId) {
+  try {
+    await api(`/api/v1/style/profiles/${encodeURIComponent(profileId)}/activate`, { method: "POST" });
+    showToast("Active Author Style Profile updated.");
+    await loadStyleStudio();
+    if (state.activeBook) await loadSelectedBook();
+  } catch (err) {
+    showToast("Activate profile failed: " + err.message, true);
+  }
+}
+
+async function deleteStyleProfile(profileId) {
+  try {
+    await api(`/api/v1/style/profiles/${encodeURIComponent(profileId)}`, { method: "DELETE" });
+    showToast("Author Style Profile deleted.");
+    await loadStyleStudio();
+  } catch (err) {
+    showToast("Delete profile failed: " + err.message, true);
+  }
+}
+
+function optFloat(id) {
+  const el = document.getElementById(id);
+  if (!el) return null;
+  const v = el.value.trim();
+  return v === "" ? null : Number(v);
+}
+
+async function saveStyleGuide() {
+  const name = document.getElementById("sgName").value.trim();
+  if (!name) {
+    showToast("Enter a name for the Style Guide.", true);
+    return;
+  }
+  const scope_mode = document.getElementById("sgScopeMode").value;
+  const applied_fields = scope_mode === "fields"
+    ? Array.from(document.querySelectorAll(".sg-field-cb:checked")).map(cb => cb.value)
+    : [];
+  if (scope_mode === "fields" && !applied_fields.length) {
+    showToast("Select at least one writing field for this Style Guide (or switch Scope Mode).", true);
+    return;
+  }
+  const fileEl = document.getElementById("sgFileInput");
+  const file = fileEl && fileEl.files && fileEl.files[0] ? fileEl.files[0] : null;
+  const rulesText = document.getElementById("sgRulesText").value.trim();
+
+  try {
+    if (file && !rulesText) {
+      const content_b64 = await fileToBase64(file);
+      const res = await api("/api/v1/style/guides/upload", {
+        method: "POST",
+        body: JSON.stringify({
+          name,
+          filename: file.name,
+          content_b64,
+          description: document.getElementById("sgDesc").value.trim(),
+          scope_mode,
+          applied_fields,
+          forbidden_phrases: splitCsvList(document.getElementById("sgForbidden").value),
+          required_terms: splitCsvList(document.getElementById("sgRequired").value),
+          forbid_first_person: document.getElementById("sgForbidFirstPerson").checked,
+          forbid_second_person: document.getElementById("sgForbidSecondPerson").checked,
+          priority: Number(document.getElementById("sgPriority").value || 10),
+        }),
+      });
+      showToast(`Uploaded Style Guide "${res.guide.name}".`);
+    } else {
+      const payload = {
+        name,
+        description: document.getElementById("sgDesc").value.trim(),
+        enabled: true,
+        scope_mode,
+        applied_fields,
+        rules_text: rulesText,
+        forbidden_phrases: splitCsvList(document.getElementById("sgForbidden").value),
+        required_terms: splitCsvList(document.getElementById("sgRequired").value),
+        max_contractions_per_1k: optFloat("sgMaxContractions"),
+        max_exclamations_per_1k: optFloat("sgMaxExclamations"),
+        min_avg_sentence_words: optFloat("sgMinSentWords"),
+        max_avg_sentence_words: optFloat("sgMaxSentWords"),
+        min_sentence_cv: optFloat("sgMinSentCv"),
+        forbid_first_person: document.getElementById("sgForbidFirstPerson").checked,
+        forbid_second_person: document.getElementById("sgForbidSecondPerson").checked,
+        priority: Number(document.getElementById("sgPriority").value || 10),
+      };
+      const res = await api("/api/v1/style/guides", { method: "POST", body: JSON.stringify(payload) });
+      showToast(`Saved Style Guide "${res.guide.name}".`);
+    }
+    document.getElementById("sgName").value = "";
+    document.getElementById("sgDesc").value = "";
+    document.getElementById("sgRulesText").value = "";
+    document.getElementById("sgForbidden").value = "";
+    document.getElementById("sgRequired").value = "";
+    if (fileEl) fileEl.value = "";
+    await loadStyleStudio();
+    if (state.activeBook) await loadSelectedBook();
+  } catch (err) {
+    showToast("Save Style Guide failed: " + err.message, true);
+  }
+}
+
+async function toggleStyleGuide(guideId) {
+  const g = (state.styleGuides || []).find(x => x.id === guideId);
+  if (!g) return;
+  try {
+    await api("/api/v1/style/guides", {
+      method: "POST",
+      body: JSON.stringify({ ...g, enabled: !g.enabled }),
+    });
+    showToast(`Style Guide "${g.name}" ${g.enabled ? "disabled" : "enabled"}.`);
+    await loadStyleStudio();
+    if (state.activeBook) await loadSelectedBook();
+  } catch (err) {
+    showToast("Toggle Style Guide failed: " + err.message, true);
+  }
+}
+
+async function deleteStyleGuide(guideId) {
+  try {
+    await api(`/api/v1/style/guides/${encodeURIComponent(guideId)}`, { method: "DELETE" });
+    showToast("Style Guide deleted.");
+    await loadStyleStudio();
+    if (state.activeBook) await loadSelectedBook();
+  } catch (err) {
+    showToast("Delete Style Guide failed: " + err.message, true);
+  }
+}
+
+async function runStyleGateEval() {
+  const text = document.getElementById("evalStyleText").value.trim();
+  if (!text) {
+    showToast("Paste prose to evaluate against the Style Gate.", true);
+    return;
+  }
+  const rawField = (document.getElementById("evalStyleField").value || "nonfiction::economics_political_economy").split("::");
+  const book_category = rawField[0] || "nonfiction";
+  const genre_module = rawField[1] || "economics_political_economy";
+  const profile_id = document.getElementById("evalStyleProfile").value || null;
+  try {
+    const res = await api("/api/v1/style/evaluate", {
+      method: "POST",
+      body: JSON.stringify({ text, book_category, genre_module, profile_id }),
+    });
+    const r = res.result;
+    const m = r.metrics || {};
+    const guides = (r.applied_guides || []).map(g => g.name).join(", ") || "None";
+    const viols = (r.violations || []).length
+      ? "<ul>" + r.violations.map(v => `<li><strong>[${escapeHtml(v.code || "STYLE")}]</strong> (${escapeHtml(v.source || "Style Gate")}) ${escapeHtml(v.message || String(v))}${v.snippet ? ` — <em>${escapeHtml(v.snippet)}</em>` : ""}</li>`).join("") + "</ul>"
+      : `<div style="color:var(--ok);">No style gate violations.</div>`;
+    document.getElementById("evalStyleOutput").innerHTML =
+      `<div><strong>Result:</strong> <span class="badge ${r.passed ? "ok" : "bad"}">${r.passed ? "PASSED" : "BLOCKED"}</span> &middot; ` +
+      `<strong>Style Match Score:</strong> ${r.style_match_score}/100 &middot; ` +
+      `<strong>Profile:</strong> ${escapeHtml(r.profile_name)} &middot; ` +
+      `<strong>Field:</strong> ${escapeHtml(res.field.label)}</div>` +
+      `<div><strong>Applied Field Guides:</strong> ${escapeHtml(guides)}</div>` +
+      `<div><strong>Metrics:</strong> ${m.word_count || 0}w · ${m.sentence_count || 0} sents · Avg sent ${m.avg_sentence_words || 0}w · CV ${m.sentence_cv || 0} · Contractions ${m.contractions_per_1k || 0}/1k · Exclamations ${m.exclamations_per_1k || 0}/1k</div>` +
+      viols;
+  } catch (err) {
+    showToast("Style Gate evaluation failed: " + err.message, true);
+  }
 }
 
 refreshAll();

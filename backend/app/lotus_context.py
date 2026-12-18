@@ -407,6 +407,7 @@ def build_beat_context_packet(
     target_words: int,
     is_narrative: bool,
     voice_sample: str,
+    style_guide_override: Optional[str] = None,
     chapter_arc_summary: str,
     scoped_ledger_text: str,
     evidence_records: Sequence[Dict[str, Any]],
@@ -421,7 +422,7 @@ def build_beat_context_packet(
     """Assemble an immutable, strictly num_ctx-budgeted LOTUS-style context packet for a single beat."""
     module_block = format_module_constraints_prompt(mod)
     research_mode = str(proj.get("research_mode") or default_research_mode_for_module(mod))
-    style_guide = str(proj.get("style_guide") or "Grounded, lucid, human-cadenced prose.")
+    style_guide = str(style_guide_override if style_guide_override is not None else (proj.get("style_guide") or "Grounded, lucid, human-cadenced prose."))
     opening_brief = str(proj.get("brief") or "")
 
     # Compute strict char budget so system + prompt + repair + output_tokens_reserve NEVER overflows num_ctx.
