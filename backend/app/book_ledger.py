@@ -45,6 +45,10 @@ from .style_profiles import (
     DEFAULT_OWNER_PROFILE_ID,
     StyleGuide,
     build_default_owner_profile,
+    format_paragraph_number,
+    normalize_structure_mode,
+    resolve_manuscript_structure,
+    strip_leading_paragraph_number,
 )
 
 DEFAULT_DB_PATH = Path(
@@ -117,6 +121,8 @@ CREATE TABLE IF NOT EXISTS book_projects (
     style_guide TEXT NOT NULL DEFAULT '',
     voice_sample TEXT NOT NULL DEFAULT '',
     style_profile_id TEXT NOT NULL DEFAULT '',
+    structure_mode TEXT NOT NULL DEFAULT '',
+    author_name TEXT NOT NULL DEFAULT 'Isaiz James Tomey',
     book_category TEXT NOT NULL DEFAULT 'nonfiction',
     genre_module TEXT NOT NULL DEFAULT 'economics_political_economy',
     genre TEXT NOT NULL DEFAULT '',
@@ -328,6 +334,8 @@ class BookLedgerStore:
                 ("autopilot_status", "TEXT NOT NULL DEFAULT 'idle'"),
                 ("autopilot_error", "TEXT NOT NULL DEFAULT ''"),
                 ("style_profile_id", "TEXT NOT NULL DEFAULT ''"),
+                ("structure_mode", "TEXT NOT NULL DEFAULT ''"),
+                ("author_name", "TEXT NOT NULL DEFAULT 'Isaiz James Tomey'"),
             ):
                 if col not in proj_cols:
                     conn.execute(f"ALTER TABLE book_projects ADD COLUMN {col} {ddl}")
@@ -582,6 +590,8 @@ class BookLedgerStore:
         style_guide: str = "",
         voice_sample: str = "",
         style_profile_id: str = "",
+        structure_mode: str = "",
+        author_name: str = "Isaiz James Tomey",
         book_category: Optional[str] = None,
         genre_module: Optional[str] = None,
         genre: str = "",
@@ -613,13 +623,13 @@ class BookLedgerStore:
             conn.execute(
                 """
                 INSERT INTO book_projects (
-                    id, title, brief, style_guide, voice_sample, style_profile_id, book_category, genre_module, genre,
+                    id, title, brief, style_guide, voice_sample, style_profile_id, structure_mode, author_name, book_category, genre_module, genre,
                     source_text, source_digest,
                     read_cursor, notes_json, total_target_words, research_mode,
                     target_beats, min_words, target_words,
                     prose_anchor_words, passed_gates_json, approved_gates_json,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '[]', ?, ?, ?, ?, ?, ?, '[]', '[]', ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '[]', ?, ?, ?, ?, ?, ?, '[]', '[]', ?, ?)
                 """,
                 (
                     pid,
@@ -628,6 +638,8 @@ class BookLedgerStore:
                     style_guide.strip(),
                     voice_sample.strip()[:3000],
                     (style_profile_id or "").strip()[:80],
+                    normalize_structure_mode(structure_mode, allow_empty=True),
+                    (author_name or "Isaiz James Tomey").strip()[:160] or "Isaiz James Tomey",
                     mod.category,
                     mod.id,
                     mod.label,
@@ -813,6 +825,8 @@ class BookLedgerStore:
         d["module_spec"] = mod.to_dict()
         d["research_mode"] = d.get("research_mode") or default_research_mode_for_module(mod)
         d["total_target_words"] = int(d.get("total_target_words") or (int(d.get("target_beats") or 180) * int(d.get("target_words") or 850)))
+        d["structure_mode"] = str(d.get("structure_mode") or "")
+        d["author_name"] = str(d.get("author_name") or "Isaiz James Tomey").strip() or "Isaiz James Tomey"
         return d
 
     def mark_gate_passed(
@@ -1714,46 +1728,185 @@ class BookLedgerStore:
     # Clean Manuscript Export (Markdown & Printable HTML)
     # ------------------------------------------------------------------
 
-    def export_manuscript(self, project_id: str) -> str:
+    def assemble_manuscript(self, project_id: str) -> Optional[Dict[str, Any]]:
+        """Assemble committed beats into a publication-ready manuscript structure.
+
+        Respects the resolved structure_mode ('numbered_paragraphs' or 'chapters')
+        from project override -> matching Field Style Guides -> active Author Style Profile,
+        deterministically assigns unbroken sequential paragraph numbers ([1], [2], [3]...),
+        and compiles citations/sources from the LOTUS evidence archive.
+        """
         proj = self.get_project(project_id)
         if not proj:
-            return ""
+            return None
+        profile = self.get_active_style_profile(project_id)
+        guides = self.get_matching_style_guides(proj["book_category"], proj["genre_module"], enabled_only=True)
+        structure_mode, num_fmt, start_idx = resolve_manuscript_structure(
+            profile=profile,
+            matching_guides=guides,
+            book_category=proj["book_category"],
+            genre_module_id=proj["genre_module"],
+            project_structure_mode=proj.get("structure_mode") or "",
+        )
         beats = self.list_beats(project_id, limit=500)
-        lines = [f"# {proj['title']}", ""]
-        current_chapter = None
+        paragraphs: List[Dict[str, Any]] = []
+        pnum = start_idx
+        total_words = 0
         for b in beats:
             if b["status"] != "committed" or not b["prose"]:
                 continue
-            if b["chapter_number"] != current_chapter:
-                current_chapter = b["chapter_number"]
-                lines.append(f"## Chapter {current_chapter}")
+            raw_chunks = [c.strip() for c in str(b["prose"]).replace("\r\n", "\n").split("\n\n") if c.strip()]
+            for chunk in raw_chunks:
+                cleaned = strip_leading_paragraph_number(chunk)
+                if not cleaned:
+                    continue
+                marker = format_paragraph_number(pnum, num_fmt) if structure_mode == "numbered_paragraphs" else ""
+                paragraphs.append(
+                    {
+                        "number": pnum,
+                        "marker": marker,
+                        "chapter_number": int(b.get("chapter_number") or 1),
+                        "beat_index": int(b.get("beat_index") or 1),
+                        "text": cleaned,
+                    }
+                )
+                total_words += len(cleaned.split())
+                pnum += 1
+
+        # Compile citations / bibliography from LOTUS Evidence Archive & attached sources
+        evidence = self.list_evidence_records(project_id, limit=250)
+        sources = self.list_source_documents(project_id, include_content=False)
+        citations: List[Dict[str, Any]] = []
+        seen_cites = set()
+        for ev in evidence:
+            quote = (ev.get("verbatim_quote") or "").strip()
+            claim = (ev.get("claim_summary") or "").strip()
+            fname = (ev.get("doc_filename") or "Attached Source").strip()
+            key = (fname.lower(), (quote or claim).lower()[:120])
+            if key in seen_cites:
+                continue
+            seen_cites.add(key)
+            citations.append(
+                {
+                    "number": len(citations) + 1,
+                    "source_name": fname,
+                    "category": ev.get("category") or "fact",
+                    "claim_summary": claim,
+                    "verbatim_quote": quote,
+                    "doc_sha256": (ev.get("doc_sha256") or "")[:12],
+                }
+            )
+        source_bibliography = [
+            {
+                "filename": s.get("filename") or "Source Document",
+                "word_count": int(s.get("word_count") or max(1, round(int(s.get("char_count") or 0) / 5.5)) if int(s.get("char_count") or 0) > 0 else 0),
+                "sha256": (s.get("sha256") or "")[:12],
+            }
+            for s in sources
+        ]
+        return {
+            "project_id": proj["id"],
+            "title": proj["title"],
+            "author_name": proj.get("author_name") or "Isaiz James Tomey",
+            "genre": proj["genre"],
+            "book_category": proj["book_category"],
+            "genre_module": proj["genre_module"],
+            "structure_mode": structure_mode,
+            "paragraph_number_format": num_fmt,
+            "paragraph_start_index": start_idx,
+            "profile_name": profile.name,
+            "total_words": total_words,
+            "paragraph_count": len(paragraphs),
+            "paragraphs": paragraphs,
+            "citations": citations,
+            "sources": source_bibliography,
+        }
+
+    def export_manuscript(self, project_id: str) -> str:
+        ms = self.assemble_manuscript(project_id)
+        if not ms:
+            return ""
+        lines = [
+            f"# {ms['title']}",
+            "",
+            f"*By {ms['author_name']}*",
+            "",
+            f"*{ms['genre']} · {ms['total_words']:,} words · {ms['paragraph_count']} paragraphs*",
+            "",
+        ]
+        if ms["structure_mode"] == "numbered_paragraphs":
+            for p in ms["paragraphs"]:
+                lines.append(f"{p['marker']} {p['text']}")
                 lines.append("")
-            lines.append(b["prose"].strip())
+        else:
+            current_chapter = None
+            for p in ms["paragraphs"]:
+                if p["chapter_number"] != current_chapter:
+                    current_chapter = p["chapter_number"]
+                    lines.append(f"## Chapter {current_chapter}")
+                    lines.append("")
+                lines.append(p["text"])
+                lines.append("")
+
+        if ms["citations"] or ms["sources"]:
+            lines.append("## Notes and Sources")
             lines.append("")
+            for c in ms["citations"]:
+                entry = f"[{c['number']}] {c['source_name']}"
+                if c["claim_summary"]:
+                    entry += f" — {c['claim_summary']}"
+                if c["verbatim_quote"]:
+                    entry += f' ("{c["verbatim_quote"]}")'
+                lines.append(entry)
+                lines.append("")
+            if ms["sources"]:
+                lines.append("### Source Documents")
+                lines.append("")
+                for s in ms["sources"]:
+                    lines.append(f"- {s['filename']} ({s['word_count']:,} words, SHA-256: {s['sha256']})")
+                lines.append("")
         return "\n".join(lines).strip() + "\n"
 
     def export_manuscript_html(self, project_id: str) -> str:
-        proj = self.get_project(project_id)
-        if not proj:
+        ms = self.assemble_manuscript(project_id)
+        if not ms:
             return ""
-        beats = self.list_beats(project_id, limit=500)
         parts = [
             "<!doctype html><html lang='en'><head><meta charset='utf-8'>",
-            f"<title>{html_lib.escape(proj['title'])}</title>",
-            "<style>body{max-width:720px;margin:48px auto;padding:0 24px;font-family:Georgia,serif;line-height:1.75;color:#1b1f23}h1{font-size:2.2em;border-bottom:1px solid #ddd;padding-bottom:12px}h2{margin-top:2.4em;font-size:1.45em}p{margin:0 0 1.1em;text-indent:1.4em}</style>",
-            f"</head><body><h1>{html_lib.escape(proj['title'])}</h1>",
+            f"<title>{html_lib.escape(ms['title'])}</title>",
+            "<style>body{max-width:720px;margin:48px auto;padding:0 24px;font-family:Georgia,serif;line-height:1.78;color:#1b1f23}h1{font-size:2.1em;border-bottom:1px solid #ddd;padding-bottom:10px;margin-bottom:6px}.byline{font-style:italic;color:#444;margin-bottom:28px}h2{margin-top:2.4em;font-size:1.35em}p{margin:0 0 1.15em;text-align:justify}.pnum{font-weight:700;margin-right:0.45em;color:#111}.notes{margin-top:3em;border-top:1px solid #ccc;padding-top:16px;font-size:0.92em}</style>",
+            f"</head><body><h1>{html_lib.escape(ms['title'])}</h1>",
+            f"<div class='byline'>By {html_lib.escape(ms['author_name'])} &middot; {html_lib.escape(ms['genre'])}</div>",
         ]
-        current_chapter = None
-        for b in beats:
-            if b["status"] != "committed" or not b["prose"]:
-                continue
-            if b["chapter_number"] != current_chapter:
-                current_chapter = b["chapter_number"]
-                parts.append(f"<h2>Chapter {current_chapter}</h2>")
-            for para in b["prose"].strip().split("\n\n"):
-                p = para.strip()
-                if p:
-                    parts.append(f"<p>{html_lib.escape(p)}</p>")
+        if ms["structure_mode"] == "numbered_paragraphs":
+            for p in ms["paragraphs"]:
+                parts.append(
+                    f"<p><span class='pnum'>{html_lib.escape(p['marker'])}</span>{html_lib.escape(p['text'])}</p>"
+                )
+        else:
+            current_chapter = None
+            for p in ms["paragraphs"]:
+                if p["chapter_number"] != current_chapter:
+                    current_chapter = p["chapter_number"]
+                    parts.append(f"<h2>Chapter {current_chapter}</h2>")
+                parts.append(f"<p>{html_lib.escape(p['text'])}</p>")
+        if ms["citations"] or ms["sources"]:
+            parts.append("<section class='notes'><h2>Notes and Sources</h2>")
+            for c in ms["citations"]:
+                body = f"[{c['number']}] {c['source_name']}"
+                if c["claim_summary"]:
+                    body += f" — {c['claim_summary']}"
+                if c["verbatim_quote"]:
+                    body += f' ("{c["verbatim_quote"]}")'
+                parts.append(f"<p>{html_lib.escape(body)}</p>")
+            if ms["sources"]:
+                parts.append("<h3>Source Documents</h3><ul>")
+                for s in ms["sources"]:
+                    parts.append(
+                        f"<li>{html_lib.escape(s['filename'])} ({s['word_count']:,} words, SHA-256: {html_lib.escape(s['sha256'])})</li>"
+                    )
+                parts.append("</ul>")
+            parts.append("</section>")
         parts.append("</body></html>")
         return "\n".join(parts)
 
@@ -1992,6 +2145,36 @@ class BookLedgerStore:
             if cfg.get("active_style_profile_id") == pid:
                 self.save_controller_config({"active_style_profile_id": DEFAULT_OWNER_PROFILE_ID})
         return deleted
+
+    def update_project_structure(
+        self,
+        project_id: str,
+        *,
+        structure_mode: Optional[str] = None,
+        author_name: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        updates = ["updated_at = ?"]
+        vals: List[Any] = [_now()]
+        if structure_mode is not None:
+            sm = normalize_structure_mode(structure_mode, allow_empty=True)
+            updates.append("structure_mode = ?")
+            vals.append(sm)
+        if author_name is not None:
+            an = (author_name or "").strip()[:160] or "Isaiz James Tomey"
+            updates.append("author_name = ?")
+            vals.append(an)
+        vals.append(project_id)
+        conn = self._connect()
+        try:
+            conn.execute(f"UPDATE book_projects SET {', '.join(updates)} WHERE id = ?", tuple(vals))
+            conn.commit()
+        finally:
+            if self._mem_conn is None:
+                conn.close()
+        proj = self.get_project(project_id)
+        if not proj:
+            raise ValueError(f"Unknown project_id: {project_id}")
+        return proj
 
     def update_project_style_profile(self, project_id: str, style_profile_id: str) -> Dict[str, Any]:
         pid = (style_profile_id or "").strip()

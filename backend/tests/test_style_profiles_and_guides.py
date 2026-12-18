@@ -537,3 +537,191 @@ class TestStyleApiEndpoints(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestNumberedParagraphsPdfPolishAndStartWizard(unittest.TestCase):
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self._orig_db_path = book_ledger.db_path
+        self._orig_ctrl_ledger = qwen_controller.ledger
+        new_db = Path(self._td.name) / "np_pdf_wizard.db"
+        book_ledger.db_path = new_db
+        book_ledger._init_db()
+
+    def tearDown(self):
+        book_ledger.db_path = self._orig_db_path
+        book_ledger._init_db()
+        qwen_controller.ledger = self._orig_ctrl_ledger
+        self._td.cleanup()
+
+    def test_owner_profile_numbered_paragraphs_guard_and_auto_detection(self):
+        owner = build_default_owner_profile()
+        self.assertEqual(owner.structure_mode, "numbered_paragraphs")
+        self.assertEqual(owner.paragraph_number_format, "bracket")
+        self.assertEqual(owner.paragraph_start_index, 1)
+
+        # Chapter headings inside numbered-paragraph prose must be rejected by the Style Gate
+        with_chapter = "Chapter 1: Monetary Foundations\n\n" + _owner_style_prose(180)
+        res = evaluate_author_style_gate(
+            with_chapter,
+            profile=owner,
+            matching_guides=[],
+            book_category="nonfiction",
+            genre_module_id="economics_political_economy",
+        )
+        self.assertFalse(res.passed)
+        codes = [v.code for v in res.violations]
+        self.assertIn("STYLE_CHAPTER_HEADING_FORBIDDEN", codes)
+
+        # Auto-detection: [0] / [1] bracketed works -> numbered_paragraphs starting at 0
+        bracket_works = (
+            "[0] " + _owner_style_prose(80) + "\n\n[1] " + _owner_style_prose(80)
+        )
+        p_br = extract_author_style_from_works(profile_id="", name="Bracket Author", works_text=bracket_works)
+        self.assertEqual(p_br.structure_mode, "numbered_paragraphs")
+        self.assertEqual(p_br.paragraph_number_format, "bracket")
+        self.assertEqual(p_br.paragraph_start_index, 0)
+
+        # Auto-detection: Chapter 1 / Chapter 2 works -> chapters
+        chap_works = (
+            "Chapter 1: Early Morning\n\n" + _buyer_casual_works() + "\n\nChapter 2: The Forge\n\n" + _buyer_casual_works()
+        )
+        p_ch = extract_author_style_from_works(profile_id="", name="Chapter Author", works_text=chap_works)
+        self.assertEqual(p_ch.structure_mode, "chapters")
+
+    def test_numbered_paragraphs_assembly_pdf_export_polish_and_quick_launch(self):
+        with TestClient(app) as client:
+            # 1. Start Setup Wizard quick-launch (manual mode first to test assembly/PDF/polish deterministically)
+            src_text = "Richard Hooker observed: that order which God before all ages has set down with himself governs every created estate."
+            r_ql = client.post(
+                "/api/v1/books/quick-launch",
+                json={
+                    "title": "Treatise on Institutional Law",
+                    "author_name": "Isaiz James Tomey",
+                    "brief": "A rigorous defense of classical Reformed jurisprudence and sound economic institutions.",
+                    "book_category": "nonfiction",
+                    "genre_module": "religion_theology",
+                    "total_target_words": 20000,
+                    "structure_mode": "",
+                    "sources": [
+                        {
+                            "filename": "hooker_notes.txt",
+                            "content_b64": base64.b64encode(src_text.encode("utf-8")).decode("ascii"),
+                        }
+                    ],
+                    "start_autopilot": False,
+                    "auto_approve_stages": True,
+                },
+            )
+            self.assertEqual(r_ql.status_code, 200, r_ql.text)
+            qdata = r_ql.json()
+            pid = qdata["project"]["id"]
+            self.assertEqual(qdata["attached_sources_count"], 1)
+            self.assertEqual(qdata["manuscript_structure"]["structure_mode"], "numbered_paragraphs")
+            self.assertEqual(qdata["manuscript_structure"]["paragraph_number_format"], "bracket")
+
+            # Seed two committed beats (one with a deliberate seam echo and repeated 7-word phrase) + LOTUS evidence quote
+            book_ledger.save_beat_plan(
+                pid,
+                [
+                    {"beat_index": 1, "chapter_number": 1, "chapter_title": "Part 1", "beat_goal": "Establish first principles."},
+                    {"beat_index": 2, "chapter_number": 2, "chapter_title": "Part 2", "beat_goal": "Examine institutional credit."},
+                ],
+            )
+            beat1_prose = (
+                "[99] Every durable institution rests upon settled law and accountable stewardship rather than improvised decree, "
+                "confirming Hooker's maxim on that order which God before all ages has set down with himself.\n\n"
+                "Every durable institution requires disciplined balance-sheet accounting across commercial clearinghouses and lawful assemblies."
+            )
+            beat2_prose = (
+                "Historical ledgers demonstrate that settled law and accountable stewardship rather than improvised decree "
+                "prevented reckless credit expansion across provincial markets."
+            )
+            book_ledger.commit_beat(pid, 1, prose=beat1_prose, attempts=1, lint_report={"passed": True})
+            book_ledger.commit_beat(pid, 2, prose=beat2_prose, attempts=1, lint_report={"passed": True})
+            src_docs = book_ledger.list_source_documents(pid, include_content=False)
+            book_ledger.add_evidence_record(
+                pid,
+                doc_id=src_docs[0]["doc_id"],
+                doc_filename="hooker_notes.txt",
+                doc_sha256=src_docs[0]["sha256"],
+                start_offset=0,
+                end_offset=len(src_text),
+                category="quote",
+                claim_summary="Hooker First Eternal Law",
+                verbatim_quote="that order which God before all ages has set down with himself",
+            )
+
+            # 2. Markdown & HTML export use continuous [1], [2], [3] numbering (NO Chapter headers, strips stale [99])
+            md = client.get(f"/api/v1/books/{pid}/export").text
+            self.assertIn("[1] Every durable institution", md)
+            self.assertIn("[2] Every durable institution", md)
+            self.assertIn("[3] Historical ledgers", md)
+            self.assertNotIn("[99]", md)
+            self.assertNotIn("## Chapter", md)
+            self.assertIn("## Notes and Sources", md)
+            self.assertIn("hooker_notes.txt", md)
+
+            # 3. Primary Print-Ready PDF export returns valid PDF 1.4 with numbered paragraphs + notes
+            r_pdf = client.get(f"/api/v1/books/{pid}/export.pdf")
+            self.assertEqual(r_pdf.status_code, 200)
+            self.assertEqual(r_pdf.headers["content-type"], "application/pdf")
+            pdf_bytes = r_pdf.content
+            self.assertTrue(pdf_bytes.startswith(b"%PDF-1.4\n"))
+            self.assertTrue(pdf_bytes.rstrip().endswith(b"%%EOF"))
+            self.assertIn(b"[1]", pdf_bytes)
+            self.assertIn(b"[2]", pdf_bytes)
+            self.assertIn(b"[3]", pdf_bytes)
+            self.assertIn(b"NOTES AND SOURCES", pdf_bytes)
+            self.assertNotIn(b"CHAPTER 1", pdf_bytes)
+
+            # 4. Manuscript Polish & Citations detects seam echo ([1]->[2]), cross-paragraph repeat ([1]&[3]), and links quote to [1]
+            r_pol = client.post(f"/api/v1/books/{pid}/polish")
+            self.assertEqual(r_pol.status_code, 200, r_pol.text)
+            pol = r_pol.json()
+            self.assertEqual(pol["paragraph_count"], 3)
+            self.assertGreaterEqual(len(pol["seam_issues"]), 1)
+            self.assertGreaterEqual(len(pol["repetition_issues"]), 1)
+            self.assertEqual(pol["citations_compiled"], 1)
+            self.assertIn("[1]", pol["citations"][0]["referenced_in_paragraphs"])
+
+            # 5. Switching project structure override to chapters switches PDF/MD to Chapters
+            r_st = client.post(f"/api/v1/books/{pid}/structure", json={"structure_mode": "chapters"})
+            self.assertEqual(r_st.status_code, 200)
+            md_ch = client.get(f"/api/v1/books/{pid}/export").text
+            self.assertIn("## Chapter 1", md_ch)
+            self.assertIn("## Chapter 2", md_ch)
+            pdf_ch = client.get(f"/api/v1/books/{pid}/export.pdf").content
+            self.assertIn(b"CHAPTER 1", pdf_ch)
+
+            # 6. Quick-launch with start_autopilot=True starts hands-free Autopilot cleanly
+            with patch.object(qwen_controller, "start_autopilot", return_value={"running": True, "status": "running"}) as mock_ap:
+                r_wild = client.post(
+                    "/api/v1/books/quick-launch",
+                    json={
+                        "title": "Go Wild Pilot Treatise",
+                        "brief": "Full unattended test of the Start Setup Wizard launcher.",
+                        "book_category": "nonfiction",
+                        "genre_module": "economics_political_economy",
+                        "total_target_words": 15000,
+                        "start_autopilot": True,
+                        "auto_approve_stages": True,
+                    },
+                )
+                self.assertEqual(r_wild.status_code, 200, r_wild.text)
+                mock_ap.assert_called_once()
+                _, kwargs = mock_ap.call_args
+                self.assertTrue(kwargs.get("auto_approve_stages"))
+
+            # 7. Studio UI exposes Start Wizard, primary PDF export, structure selector, and Polish & Citations
+            for token in (
+                'id="tab-start"',
+                'id="btnGoWildLaunch"',
+                '/api/v1/books/quick-launch',
+                'id="btnExportPdf"',
+                '/export.pdf',
+                'id="bookStructureSelect"',
+                'runManuscriptPolish()',
+                'id="sgStructureMode"',
+            ):
+                self.assertIn(token, STUDIO_HTML)

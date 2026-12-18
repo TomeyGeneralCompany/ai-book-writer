@@ -79,6 +79,7 @@ from .style_profiles import (
     StyleGuide,
     evaluate_author_style_gate,
     render_style_directives_block,
+    resolve_manuscript_structure,
 )
 from .style_gate import (
     StyleGateResult,
@@ -1733,8 +1734,28 @@ class QwenBookController:
         mod = resolve_genre_module(proj.get("book_category"), proj.get("genre_module"), strict=False)
         module_block = format_module_constraints_prompt(mod)
         ledger_block = self.ledger.render_locked_ledger_prompt(project_id)
+        active_profile, matching_guides, _, _ = self.resolve_style_context(
+            project_id=project_id,
+            book_category=mod.category,
+            genre_module_id=mod.id,
+            project_style_guide=proj.get("style_guide") or "",
+            project_voice_sample=proj.get("voice_sample") or "",
+        )
+        eff_structure, _, _ = resolve_manuscript_structure(
+            profile=active_profile,
+            matching_guides=matching_guides,
+            book_category=mod.category,
+            genre_module_id=mod.id,
+            project_structure_mode=proj.get("structure_mode") or "",
+        )
+        outline_heading_instr = (
+            f"Create a deep numbered-paragraph argument & treatise progression outline for '{proj['title']}' "
+            "(continuous numbered paragraphs [1], [2], [3]... with NO chapter splits)."
+            if eff_structure == "numbered_paragraphs"
+            else f"Create a deep chapter-by-chapter structural outline for '{proj['title']}'."
+        )
         prompt = (
-            f"Create a deep chapter-by-chapter structural outline for '{proj['title']}'.\n"
+            f"{outline_heading_instr}\n"
             f"Brief: {proj['brief']}\n"
             f"{module_block}\n"
             f"Concepts: {json.dumps(proj.get('concept') or {}, default=str)}\n"
@@ -1909,12 +1930,14 @@ class QwenBookController:
             or (self.policy.voice_sample or "").strip()
             or (profile.voice_excerpt or "").strip()
         )
+        proj_row = self.ledger.get_project(project_id) if project_id else None
         directives = render_style_directives_block(
             profile=profile,
             matching_guides=matching_guides,
             book_category=book_category,
             genre_module_id=genre_module_id,
             project_style_guide=project_style_guide,
+            project_structure_mode=(proj_row.get("structure_mode") or "") if proj_row else "",
         )
         return profile, matching_guides, effective_voice, directives
 
@@ -2159,6 +2182,7 @@ class QwenBookController:
                 book_category=mod.category,
                 genre_module_id=mod.id,
                 is_narrative=is_narrative,
+                project_structure_mode=proj.get("structure_mode") or "",
             )
             style_ok = True if not self.policy.enforce_author_style_gate else author_style_res.passed
             last_lint = lint_res
@@ -2513,6 +2537,7 @@ class QwenBookController:
             book_category=mod.category,
             genre_module_id=mod.id,
             is_narrative=is_narrative,
+            project_structure_mode=proj.get("structure_mode") or "",
         )
         style_ok = True if not self.policy.enforce_author_style_gate else author_style_res.passed
         if not lint_res.passed or not grounding_res.passed or not editorial_res.passed or not style_ok:
@@ -2659,7 +2684,116 @@ class QwenBookController:
             "beats_total": (proj.get("beats_total", 0) if proj else 0),
         }
 
-    def start_autopilot(self, project_id: str, *, model: Optional[str] = None) -> Dict[str, Any]:
+    def run_manuscript_polish_and_citations(self, project_id: str) -> Dict[str, Any]:
+        """Run manuscript-wide seam check, cross-paragraph repetition audit, and LOTUS citation compilation."""
+        ms = self.ledger.assemble_manuscript(project_id)
+        if not ms:
+            raise ControllerPolicyError(f"Book project '{project_id}' not found.", code="PROJECT_NOT_FOUND")
+        paragraphs = ms["paragraphs"]
+        seam_issues: List[Dict[str, Any]] = []
+        repetition_issues: List[Dict[str, Any]] = []
+        cadence_warnings: List[Dict[str, Any]] = []
+
+        prev_opener = ""
+        prev_label = ""
+        seen_shingles: Dict[str, Tuple[int, str]] = {}
+        for idx, p in enumerate(paragraphs):
+            txt = p["text"]
+            label = p["marker"] or f"P{p['number']}"
+            words = re.findall(r"[A-Za-z0-9']+", txt.lower())
+            wcount = len(words)
+            if wcount < 25:
+                cadence_warnings.append(
+                    {"paragraph": label, "beat_index": p["beat_index"], "issue": f"Very short stub paragraph ({wcount} words)."}
+                )
+            elif wcount > 450:
+                cadence_warnings.append(
+                    {"paragraph": label, "beat_index": p["beat_index"], "issue": f"Dense paragraph ({wcount} words); consider splitting."}
+                )
+
+            opener = " ".join(words[:3]) if len(words) >= 3 else ""
+            if opener and opener == prev_opener:
+                seam_issues.append(
+                    {
+                        "from_paragraph": prev_label,
+                        "to_paragraph": label,
+                        "beat_index": p["beat_index"],
+                        "detail": f"Consecutive paragraphs share identical opening '{opener}'.",
+                    }
+                )
+            prev_opener = opener
+            prev_label = label
+
+            local_shingles = set()
+            for j in range(0, max(0, len(words) - 6)):
+                sh = " ".join(words[j : j + 7])
+                if sh in local_shingles:
+                    continue
+                local_shingles.add(sh)
+                if sh in seen_shingles:
+                    prior_idx, prior_lbl = seen_shingles[sh]
+                    if idx - prior_idx >= 1 and len(repetition_issues) < 25:
+                        repetition_issues.append(
+                            {
+                                "first_paragraph": prior_lbl,
+                                "repeat_paragraph": label,
+                                "beat_index": p["beat_index"],
+                                "phrase": sh,
+                            }
+                        )
+                        break
+                else:
+                    seen_shingles[sh] = (idx, label)
+
+        linked_citations: List[Dict[str, Any]] = []
+        for c in ms["citations"]:
+            quote_norm = re.sub(r"\s+", " ", (c.get("verbatim_quote") or "").lower()).strip()
+            matched_paras: List[str] = []
+            if len(quote_norm) >= 18:
+                probe = quote_norm[:40]
+                for p in paragraphs:
+                    if probe in re.sub(r"\s+", " ", p["text"].lower()):
+                        matched_paras.append(p["marker"] or f"P{p['number']}")
+            linked_citations.append({**c, "referenced_in_paragraphs": matched_paras[:8]})
+
+        penalty = min(40, len(seam_issues) * 5) + min(40, len(repetition_issues) * 6) + min(20, len(cadence_warnings) * 2)
+        polish_score = max(0, 100 - penalty)
+        report = {
+            "ok": True,
+            "passed": len(seam_issues) == 0 and len(repetition_issues) <= 2,
+            "polish_score": polish_score,
+            "structure_mode": ms["structure_mode"],
+            "paragraph_number_format": ms["paragraph_number_format"],
+            "paragraph_count": ms["paragraph_count"],
+            "total_words": ms["total_words"],
+            "seam_issues": seam_issues,
+            "repetition_issues": repetition_issues,
+            "cadence_warnings": cadence_warnings[:20],
+            "citations_compiled": len(linked_citations),
+            "citations": linked_citations,
+            "sources_count": len(ms["sources"]),
+            "sources": ms["sources"],
+        }
+        self.ledger.record_event(
+            task_id=f"polish:{project_id}",
+            project_id=project_id,
+            stage="MANUSCRIPT_POLISH",
+            event="polish_completed",
+            detail=(
+                f"Manuscript polish score {polish_score}/100 ({ms['paragraph_count']} paragraphs, "
+                f"{ms['total_words']:,}w, {len(seam_issues)} seam echoes, {len(repetition_issues)} repeats, "
+                f"{len(linked_citations)} citations compiled)."
+            ),
+        )
+        return report
+
+    def start_autopilot(
+        self,
+        project_id: str,
+        *,
+        model: Optional[str] = None,
+        auto_approve_stages: bool = False,
+    ) -> Dict[str, Any]:
         proj = self.ledger.get_project(project_id)
         if not proj:
             raise ControllerPolicyError(f"Book project '{project_id}' not found.", code="PROJECT_NOT_FOUND")
@@ -2672,7 +2806,7 @@ class QwenBookController:
         self._autopilot_stop_flags[project_id] = False
         self.ledger.set_autopilot_state(project_id, enabled=True, status="running", error="")
         self._autopilot_tasks[project_id] = asyncio.create_task(
-            self._autopilot_loop(project_id, model=model)
+            self._autopilot_loop(project_id, model=model, auto_approve_stages=auto_approve_stages)
         )
         return self.autopilot_status(project_id)
 
@@ -2702,7 +2836,7 @@ class QwenBookController:
                 continue
         return resumed
 
-    async def _autopilot_loop(self, project_id: str, *, model: Optional[str] = None) -> None:
+    async def _autopilot_loop(self, project_id: str, *, model: Optional[str] = None, auto_approve_stages: bool = False) -> None:
         """Crash-safe unattended runner stepping through READ -> CONCEPT -> OUTLINE -> BEAT_PLAN -> BEATS -> CONTINUITY."""
         consecutive_failures = 0
         transient_retries = 0
@@ -2712,7 +2846,7 @@ class QwenBookController:
                 if not proj:
                     return
                 try:
-                    did_step = await self._autopilot_step(project_id, proj, model=model)
+                    did_step = await self._autopilot_step(project_id, proj, model=model, auto_approve_stages=auto_approve_stages)
                 except QwenBackendError as exc:
                     transient_retries += 1
                     if transient_retries <= 3:
@@ -2774,6 +2908,7 @@ class QwenBookController:
         proj: Dict[str, Any],
         *,
         model: Optional[str] = None,
+        auto_approve_stages: bool = False,
     ) -> str:
         """Execute one autopilot step; returns 'continue', 'beat_committed', 'beat_failed', or 'done'."""
 
@@ -2795,23 +2930,40 @@ class QwenBookController:
         if BookStage.CONCEPT.value not in passed:
             self.ledger.set_autopilot_state(project_id, enabled=True, status="running_concept")
             await self.run_concept_gate(project_id, model=model)
+            if auto_approve_stages:
+                self.ledger.approve_stage_gate(project_id, BookStage.CONCEPT.value)
             return "continue"
 
         # 3. Outline gate
         if BookStage.OUTLINE.value not in passed:
             self.ledger.set_autopilot_state(project_id, enabled=True, status="running_outline")
             await self.run_outline_gate(project_id, model=model)
+            if auto_approve_stages:
+                self.ledger.approve_stage_gate(project_id, BookStage.OUTLINE.value)
             return "continue"
 
         # 4. Beat plan gate (8-300 beats)
         if BookStage.BEAT_PLAN.value not in passed or proj.get("beats_total", 0) == 0:
             self.ledger.set_autopilot_state(project_id, enabled=True, status="planning_beats")
             await self.generate_beat_plan(project_id, model=model)
+            if auto_approve_stages:
+                self.ledger.approve_stage_gate(project_id, BookStage.BEAT_PLAN.value)
             return "continue"
+
+        if auto_approve_stages:
+            approved = set(proj.get("approved_gates") or [])
+            for st in (BookStage.CONCEPT.value, BookStage.OUTLINE.value, BookStage.BEAT_PLAN.value):
+                if st in passed and st not in approved:
+                    self.ledger.approve_stage_gate(project_id, st)
 
         # 5. Draft next uncommitted beat
         nxt = self.ledger.next_pending_beat(project_id)
         if not nxt:
+            self.ledger.set_autopilot_state(project_id, enabled=True, status="polishing_manuscript", error="")
+            try:
+                self.run_manuscript_polish_and_citations(project_id)
+            except Exception:
+                pass
             self.ledger.set_autopilot_state(project_id, enabled=False, status="completed", error="")
             return "done"
 

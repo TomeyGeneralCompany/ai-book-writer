@@ -696,7 +696,7 @@ STUDIO_HTML = r"""<!DOCTYPE html>
   <div class="page">
     <!-- AENEAS TOP BAR ON CRIMSON -->
     <header class="topbar">
-      <button type="button" class="brand" onclick="switchTab('books')">
+      <button type="button" class="brand" onclick="switchTab('start')">
         <img src="/brand/logo.png" alt="Tomey General Company, LLC" />
         <div>
           <div class="brand-name">BOOK STUDIO</div>
@@ -704,11 +704,12 @@ STUDIO_HTML = r"""<!DOCTYPE html>
         </div>
       </button>
       <nav class="topnav">
-        <button type="button" class="nav-btn active" data-tab="clearance" onclick="switchTab('clearance')">Clearance Gate</button>
+        <button type="button" class="nav-btn active" data-tab="start" onclick="switchTab('start')">Start Wizard</button>
         <button type="button" class="nav-btn" data-tab="books" onclick="switchTab('books')">Book Pipeline</button>
+        <button type="button" class="nav-btn" data-tab="style" onclick="switchTab('style')">Style Gates &amp; Guides</button>
+        <button type="button" class="nav-btn" data-tab="clearance" onclick="switchTab('clearance')">Clearance Gate</button>
         <button type="button" class="nav-btn" data-tab="ledger" onclick="switchTab('ledger')">Rolling Ledger</button>
         <button type="button" class="nav-btn" data-tab="controller" onclick="switchTab('controller')">Controller &amp; Voice</button>
-        <button type="button" class="nav-btn" data-tab="style" onclick="switchTab('style')">Style Gates &amp; Guides</button>
         <button type="button" class="nav-btn" data-tab="receipts" onclick="switchTab('receipts')">Receipts &amp; Audit</button>
       </nav>
     </header>
@@ -741,8 +742,137 @@ STUDIO_HTML = r"""<!DOCTYPE html>
 
     <!-- MAIN WORKSPACE -->
     <main class="workspace">
+      <!-- TAB 0: START SETUP WIZARD ("GO WILD" LAUNCHER) -->
+      <section id="tab-start" class="tab-pane active">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Start Setup Wizard &mdash; Configure &amp; Go Wild</h2>
+              <p class="panel-sub">Set your topic, writing field, numbered-paragraph or chapter structure, style profile, and optional sources in 3 steps&mdash;then launch unattended local Autopilot straight through to a print-ready PDF.</p>
+            </div>
+            <button type="button" class="btn secondary small" onclick="switchTab('books')">Open Existing Books</button>
+          </div>
+
+          <div class="grid-3">
+            <button type="button" id="swPill1" class="wizard-step-pill active" onclick="setStartWizardStep(1)" style="cursor:pointer;text-align:left;">1. Topic, Field &amp; Structure</button>
+            <button type="button" id="swPill2" class="wizard-step-pill" onclick="setStartWizardStep(2)" style="cursor:pointer;text-align:left;">2. Style, Guides &amp; Sources</button>
+            <button type="button" id="swPill3" class="wizard-step-pill" onclick="setStartWizardStep(3)" style="cursor:pointer;text-align:left;">3. Review &amp; Launch (Go Wild)</button>
+          </div>
+
+          <!-- STEP 1 -->
+          <div id="startStep1" class="subcard">
+            <h3>Step 1: What Are You Writing?</h3>
+            <div class="grid-2">
+              <label class="field">
+                <span>Book / Treatise Title</span>
+                <input id="swTitle" type="text" placeholder="e.g., A Defense of Institutional Credit and Sound Law" />
+              </label>
+              <label class="field">
+                <span>Author Name (printed on PDF title page)</span>
+                <input id="swAuthor" type="text" value="Isaiz James Tomey" />
+              </label>
+            </div>
+            <label class="field">
+              <span>Thesis, Premise &amp; Scope</span>
+              <textarea id="swBrief" style="min-height:90px;" placeholder="Describe your core thesis, historical/theological/economic scope, key thinkers or characters, and overall arc..."></textarea>
+            </label>
+            <div class="grid-2">
+              <div class="field">
+                <span>Broad Category</span>
+                <div class="cat-flip">
+                  <button type="button" id="swCatNonfiction" class="cat-btn active" onclick="setStartWizardCategory('nonfiction')">Nonfiction</button>
+                  <button type="button" id="swCatFiction" class="cat-btn" onclick="setStartWizardCategory('fiction')">Fiction</button>
+                </div>
+              </div>
+              <label class="field">
+                <span>Writing Field (32 Locked Modules)</span>
+                <select id="swModuleSelect" onchange="updateStartWizardMatchedGuides()"></select>
+              </label>
+            </div>
+            <div class="grid-2">
+              <label class="field">
+                <span>Target Book Length (Words)</span>
+                <input id="swTargetWords" type="number" min="2000" max="250000" step="1000" value="30000" />
+                <div class="preset-row">
+                  <button type="button" class="preset-btn" onclick="setStartWords(10000)">10k Pamphlet</button>
+                  <button type="button" class="preset-btn active" onclick="setStartWords(30000)">30k Short Treatise</button>
+                  <button type="button" class="preset-btn" onclick="setStartWords(60000)">60k Book</button>
+                  <button type="button" class="preset-btn" onclick="setStartWords(100000)">100k Full Treatise</button>
+                </div>
+              </label>
+              <label class="field">
+                <span>Manuscript Structure (Threaded into Style)</span>
+                <select id="swStructureMode">
+                  <option value="">Inherit from Style Profile (Owner Default: Numbered Paragraphs [1], [2], [3]...)</option>
+                  <option value="numbered_paragraphs">Continuous Numbered Paragraphs ([1], [2], [3]... &mdash; No Chapters)</option>
+                  <option value="chapters">Traditional Chapters (Chapter 1, Chapter 2...)</option>
+                </select>
+              </label>
+            </div>
+            <div class="row" style="justify-content:flex-end;">
+              <button type="button" class="btn" onclick="setStartWizardStep(2)">Next: Style &amp; Sources &rarr;</button>
+            </div>
+          </div>
+
+          <!-- STEP 2 -->
+          <div id="startStep2" class="subcard" style="display:none;">
+            <h3>Step 2: Author Voice, Field Style Guides &amp; Optional Sources</h3>
+            <div class="grid-2">
+              <label class="field">
+                <span>Author Style Profile</span>
+                <select id="swStyleProfile" onchange="updateStartWizardMatchedGuides()"></select>
+              </label>
+              <label class="field">
+                <span>Research Grounding Mode</span>
+                <select id="swResearchMode">
+                  <option value="assisted_research" selected>Assisted Research (LOTUS citations if sources attached)</option>
+                  <option value="strict_source_grounded">Strict Source-Grounded (require verified source quotes)</option>
+                  <option value="zero_source">Zero-Source Original Argument / Narrative</option>
+                </select>
+              </label>
+            </div>
+            <div id="swMatchedGuidesBox" class="status-kv">Checking matching Field-Scoped Style Guides...</div>
+            <div class="grid-2">
+              <label class="field">
+                <span>Attach Source Documents (.txt, .md, .pdf &mdash; optional, multiple allowed)</span>
+                <input id="swSourceFiles" type="file" multiple accept=".txt,.md,.pdf,text/plain,text/markdown,application/pdf" />
+              </label>
+              <label class="field">
+                <span>Book-Specific Style Notes (optional)</span>
+                <input id="swStyleNotes" type="text" placeholder="e.g., Cite Richard Hooker and Calvin directly; keep transitions crisp." />
+              </label>
+            </div>
+            <label class="field">
+              <span>Or Paste Primary Source Excerpts / Notes (optional)</span>
+              <textarea id="swSourcePaste" style="min-height:75px;" placeholder="Optional pasted primary texts, quotes, or reference notes to ground citations..."></textarea>
+            </label>
+            <div class="row" style="justify-content:space-between;">
+              <button type="button" class="btn secondary" onclick="setStartWizardStep(1)">&larr; Back</button>
+              <button type="button" class="btn" onclick="setStartWizardStep(3)">Next: Review &amp; Launch &rarr;</button>
+            </div>
+          </div>
+
+          <!-- STEP 3 -->
+          <div id="startStep3" class="subcard" style="display:none;">
+            <h3>Step 3: Review &amp; Unleash Autopilot</h3>
+            <div id="swSummaryBox" class="status-kv">Review your setup before launching...</div>
+            <label class="check">
+              <input id="swAutoApprove" type="checkbox" checked />
+              <span>Hands-Free Go-Wild Mode &mdash; auto-approve Concept, Outline &amp; Beat Plan and run continuously through drafting, polish &amp; citation compilation</span>
+            </label>
+            <div class="row" style="justify-content:space-between;">
+              <button type="button" class="btn secondary" onclick="setStartWizardStep(2)">&larr; Back</button>
+              <div class="row">
+                <button type="button" class="btn secondary" onclick="launchStartWizard(false)">Create Book (Manual)</button>
+                <button type="button" id="btnGoWildLaunch" class="btn primary" onclick="launchStartWizard(true)">Launch Book &amp; Go Wild</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- TAB 1: 500-1000 WORD RANDOM-TOPIC CLEARANCE GATE -->
-      <section id="tab-clearance" class="tab-pane active">
+      <section id="tab-clearance" class="tab-pane">
         <div class="panel">
           <div class="panel-head">
             <div>
@@ -939,11 +1069,13 @@ STUDIO_HTML = r"""<!DOCTYPE html>
                 <div class="row">
                   <button class="btn small" onclick="startAutopilot()">Start Overnight Autopilot</button>
                   <button class="btn danger small" onclick="stopAutopilot()">Stop Autopilot</button>
+                  <a id="btnExportPdf" class="btn primary small" target="_blank" href="#">Export Print-Ready PDF</a>
                   <a id="btnExportMd" class="btn secondary small" target="_blank" href="#">Export .md</a>
                   <a id="btnExportHtml" class="btn secondary small" target="_blank" href="#">Export .html</a>
                 </div>
               </div>
               <div id="activeBookMeta" class="status-kv"></div>
+              <div id="polishReportBox" class="status-kv" style="display:none;"></div>
             </div>
 
             <div class="subcard">
@@ -956,6 +1088,7 @@ STUDIO_HTML = r"""<!DOCTYPE html>
                 <button class="btn small" onclick="runStage('beat-plan')">Run Beat Plan Gate</button>
                 <button class="btn small" onclick="draftNextBeat()">Draft Next Beat</button>
                 <button class="btn secondary small" onclick="runContinuity()">Run Continuity Audit</button>
+                <button class="btn small" onclick="runManuscriptPolish()">Polish &amp; Compile Citations</button>
               </div>
             </div>
 
@@ -978,13 +1111,21 @@ STUDIO_HTML = r"""<!DOCTYPE html>
                 </label>
               </div>
               <div id="bookModuleSpec" class="module-spec-box"></div>
-              <div class="grid-2" style="margin-top:10px;align-items:end;">
+              <div class="grid-3" style="margin-top:10px;align-items:end;">
                 <label class="field">
                   <span>Book Author Style Profile (Default: Owner Voice)</span>
                   <select id="bookStyleProfileSelect"></select>
                 </label>
+                <label class="field">
+                  <span>Manuscript Structure</span>
+                  <select id="bookStructureSelect">
+                    <option value="">Inherit from Style Profile</option>
+                    <option value="numbered_paragraphs">Numbered Paragraphs ([1], [2]...)</option>
+                    <option value="chapters">Chapters (Chapter 1, 2...)</option>
+                  </select>
+                </label>
                 <div class="row" style="justify-content:flex-end;">
-                  <button type="button" class="btn small secondary" onclick="saveBookStyleProfile()">Apply Style Profile</button>
+                  <button type="button" class="btn small secondary" onclick="saveBookStyleAndStructure()">Apply Style &amp; Structure</button>
                   <button type="button" class="btn small secondary" onclick="switchTab('style')">Manage Guides</button>
                 </div>
               </div>
@@ -1330,6 +1471,25 @@ STUDIO_HTML = r"""<!DOCTYPE html>
               <label class="field">
                 <span>Optional Style Guide File (.txt, .md, .pdf)</span>
                 <input id="sgFileInput" type="file" accept=".txt,.md,.pdf,text/plain,text/markdown,application/pdf" />
+              </label>
+            </div>
+            <div class="grid-2">
+              <label class="field">
+                <span>Manuscript Structure Override (optional)</span>
+                <select id="sgStructureMode">
+                  <option value="">Inherit from Author Style Profile</option>
+                  <option value="numbered_paragraphs">Force Numbered Paragraphs (No Chapters)</option>
+                  <option value="chapters">Force Traditional Chapters</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Paragraph Number Format (optional)</span>
+                <select id="sgParaNumFmt">
+                  <option value="">Inherit from Author Style Profile</option>
+                  <option value="bracket">Bracketed ([1], [2], [3]...)</option>
+                  <option value="plain_dot">Plain Numbered (1., 2., 3....)</option>
+                  <option value="section_sign">Section Sign (§1., §2., §3....)</option>
+                </select>
               </label>
             </div>
             <div id="sgFieldsWrap" style="border:1px solid var(--line);border-radius:10px;padding:10px;background:rgba(255,255,255,0.02);">
@@ -2080,6 +2240,8 @@ function renderBookWorkspace(data) {
   document.getElementById("bookWorkspace").style.display = "flex";
   const catLabel = (p.book_category || "nonfiction").toUpperCase();
   document.getElementById("activeBookTitle").textContent = `${p.title} [${catLabel}: ${p.genre}]`;
+  const pdfBtn = document.getElementById("btnExportPdf");
+  if (pdfBtn) pdfBtn.href = `/api/v1/books/${encodeURIComponent(p.id)}/export.pdf`;
   document.getElementById("btnExportMd").href = `/api/v1/books/${encodeURIComponent(p.id)}/export`;
   document.getElementById("btnExportHtml").href = `/api/v1/books/${encodeURIComponent(p.id)}/export.html`;
   document.getElementById("bookVoiceSample").value = p.voice_sample || "";
@@ -2092,7 +2254,7 @@ function renderBookWorkspace(data) {
     `<strong>Floor:</strong> ${p.min_words}&ndash;${p.target_words}w/beat &middot; ` +
     `<strong>Mode:</strong> <span class="badge">${escapeHtml(p.research_mode || "assisted_research")}</span></div>` +
     `<div><strong>Autopilot:</strong> ${escapeHtml(ap.status || "idle")} ${ap.running ? "(RUNNING)" : ""} ${ap.error ? " — " + escapeHtml(ap.error) : ""}</div>` +
-    `<div><strong>Author Style:</strong> <span class="badge">${escapeHtml((data.active_style_profile && data.active_style_profile.name) || "Owner Default")}</span> &middot; <strong>Matching Field Guides:</strong> ${(data.matching_style_guides || []).length}</div>`;
+    `<div><strong>Author Style:</strong> <span class="badge">${escapeHtml((data.active_style_profile && data.active_style_profile.name) || "Owner Default")}</span> &middot; <strong>Structure:</strong> <span class="badge">${escapeHtml((data.manuscript_structure && data.manuscript_structure.structure_mode === "chapters") ? "Chapters" : "Numbered Paragraphs [1], [2]...")}</span> &middot; <strong>Matching Field Guides:</strong> ${(data.matching_style_guides || []).length}</div>`;
 
   renderBookStyleControls(p, data.active_style_profile || null, data.matching_style_guides || []);
 
@@ -2643,6 +2805,8 @@ function renderBookStyleControls(project, activeProfile, matchingGuides) {
     });
     sel.innerHTML = opts.join("");
   }
+  const ssel = document.getElementById("bookStructureSelect");
+  if (ssel) ssel.value = project.structure_mode || "";
   const box = document.getElementById("bookActiveStyleGuides");
   if (box) {
     if (!matchingGuides || !matchingGuides.length) {
@@ -2684,6 +2848,7 @@ async function loadStyleStudio() {
     renderStyleGuideFieldCheckboxes();
     renderStyleGuides();
     renderEvalStyleSelectors();
+    initStartWizardControls();
   } catch (err) {
     showToast("Failed to load Style Gates & Guides: " + err.message, true);
   }
@@ -2698,7 +2863,8 @@ function renderStyleProfiles() {
   }
   el.innerHTML = state.styleProfiles.map(p => {
     const isActive = p.id === state.activeStyleProfileId || p.is_active;
-    const stats = `Avg sentence: ${p.target_avg_sentence_words}w (band ${p.min_avg_sentence_words ?? "-"}-${p.max_avg_sentence_words ?? "-"}) · Contractions ≤ ${p.max_contractions_per_1k ?? "-"}/1k · Exclamations ≤ ${p.max_exclamations_per_1k ?? "-"}/1k`;
+    const structDesc = p.structure_mode === "chapters" ? "Chapters" : `Numbered Paragraphs (${p.paragraph_number_format === "section_sign" ? "§1." : (p.paragraph_number_format === "plain_dot" ? "1." : "[1]")})`;
+    const stats = `Structure: ${structDesc} · Avg sentence: ${p.target_avg_sentence_words}w (band ${p.min_avg_sentence_words ?? "-"}-${p.max_avg_sentence_words ?? "-"}) · Contractions ≤ ${p.max_contractions_per_1k ?? "-"}/1k`;
     return (
       `<div class="beat-row" style="cursor:default;display:flex;justify-content:space-between;align-items:center;gap:12px;">` +
       `<div>` +
@@ -2901,6 +3067,8 @@ async function saveStyleGuide() {
           required_terms: splitCsvList(document.getElementById("sgRequired").value),
           forbid_first_person: document.getElementById("sgForbidFirstPerson").checked,
           forbid_second_person: document.getElementById("sgForbidSecondPerson").checked,
+        structure_mode: (document.getElementById("sgStructureMode") && document.getElementById("sgStructureMode").value) || null,
+        paragraph_number_format: (document.getElementById("sgParaNumFmt") && document.getElementById("sgParaNumFmt").value) || null,
           priority: Number(document.getElementById("sgPriority").value || 10),
         }),
       });
@@ -2998,6 +3166,213 @@ async function runStyleGateEval() {
       viols;
   } catch (err) {
     showToast("Style Gate evaluation failed: " + err.message, true);
+  }
+}
+
+
+let swCategory = "nonfiction";
+let swStep = 1;
+
+function initStartWizardControls() {
+  populateStartWizardModules();
+  const profSel = document.getElementById("swStyleProfile");
+  if (profSel) {
+    const prev = profSel.value;
+    const opts = [`<option value="">Active Global Profile (Owner Default)</option>`];
+    (state.styleProfiles || []).forEach(p => {
+      opts.push(`<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}${p.is_builtin ? " [Default]" : ""}</option>`);
+    });
+    profSel.innerHTML = opts.join("");
+    if (prev) profSel.value = prev;
+  }
+  updateStartWizardMatchedGuides();
+}
+
+function populateStartWizardModules() {
+  const sel = document.getElementById("swModuleSelect");
+  if (!sel) return;
+  const mods = (state.modules && state.modules[swCategory]) || (state.styleFields && state.styleFields[swCategory]) || [];
+  if (!mods.length) return;
+  const prev = sel.value;
+  sel.innerHTML = mods.map(m => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label)}</option>`).join("");
+  if (prev && mods.some(m => m.id === prev)) sel.value = prev;
+}
+
+function setStartWizardCategory(cat) {
+  swCategory = cat === "fiction" ? "fiction" : "nonfiction";
+  const nfBtn = document.getElementById("swCatNonfiction");
+  const fBtn = document.getElementById("swCatFiction");
+  if (nfBtn) nfBtn.classList.toggle("active", swCategory === "nonfiction");
+  if (fBtn) fBtn.classList.toggle("active", swCategory === "fiction");
+  populateStartWizardModules();
+  updateStartWizardMatchedGuides();
+}
+
+function setStartWords(n) {
+  const el = document.getElementById("swTargetWords");
+  if (el) el.value = String(n);
+}
+
+function updateStartWizardMatchedGuides() {
+  const box = document.getElementById("swMatchedGuidesBox");
+  const modSel = document.getElementById("swModuleSelect");
+  if (!box) return;
+  const modId = modSel ? modSel.value : "";
+  const matching = (state.styleGuides || []).filter(g => {
+    if (!g.enabled) return false;
+    if (g.scope_mode === "all") return true;
+    if (g.scope_mode === swCategory) return true;
+    return (g.applied_fields || []).includes(modId);
+  });
+  if (!matching.length) {
+    box.innerHTML = `<strong>Matching Field Style Guides:</strong> None scoped to this field yet (your Author Style Profile gate still enforces voice, cadence &amp; numbered paragraphs).`;
+  } else {
+    box.innerHTML = `<strong>Matching Field Style Guides (${matching.length}):</strong> ` +
+      matching.map(g => `<span class="badge">${escapeHtml(g.name)}</span>`).join(" ");
+  }
+}
+
+function setStartWizardStep(step) {
+  if (step >= 2) {
+    const t = (document.getElementById("swTitle") || {}).value || "";
+    const b = (document.getElementById("swBrief") || {}).value || "";
+    if (t.trim().length < 2 || b.trim().length < 8) {
+      showToast("Enter a book title and a brief premise first.", true);
+      return;
+    }
+  }
+  swStep = step;
+  [1, 2, 3].forEach(i => {
+    const pane = document.getElementById("startStep" + i);
+    const pill = document.getElementById("swPill" + i);
+    if (pane) pane.style.display = i === step ? "flex" : "none";
+    if (pill) {
+      pill.classList.toggle("active", i === step);
+      pill.classList.toggle("done", i < step);
+    }
+  });
+  if (step === 2) updateStartWizardMatchedGuides();
+  if (step === 3) renderStartWizardSummary();
+}
+
+function renderStartWizardSummary() {
+  const box = document.getElementById("swSummaryBox");
+  if (!box) return;
+  const title = document.getElementById("swTitle").value.trim();
+  const author = document.getElementById("swAuthor").value.trim() || "Isaiz James Tomey";
+  const modSel = document.getElementById("swModuleSelect");
+  const fieldLabel = modSel && modSel.selectedOptions[0] ? modSel.selectedOptions[0].textContent : swCategory;
+  const words = Number(document.getElementById("swTargetWords").value || 30000);
+  const structVal = document.getElementById("swStructureMode").value;
+  const structText = structVal === "chapters"
+    ? "Traditional Chapters"
+    : (structVal === "numbered_paragraphs" ? "Continuous Numbered Paragraphs ([1], [2], [3]...)" : "Inherit from Author Style Profile (Owner Default: Numbered Paragraphs [1], [2]...)");
+  const profSel = document.getElementById("swStyleProfile");
+  const profText = profSel && profSel.selectedOptions[0] ? profSel.selectedOptions[0].textContent : "Owner Default";
+  const files = (document.getElementById("swSourceFiles") && document.getElementById("swSourceFiles").files) || [];
+  const hasPaste = Boolean((document.getElementById("swSourcePaste").value || "").trim());
+  const srcCount = files.length + (hasPaste ? 1 : 0);
+  box.innerHTML =
+    `<div><strong>Title:</strong> ${escapeHtml(title)} &middot; <strong>Author:</strong> ${escapeHtml(author)}</div>` +
+    `<div><strong>Field:</strong> ${escapeHtml(swCategory.toUpperCase())} / ${escapeHtml(fieldLabel)} &middot; <strong>Target Length:</strong> ${words.toLocaleString()} words</div>` +
+    `<div><strong>Structure:</strong> ${escapeHtml(structText)} &middot; <strong>Voice Profile:</strong> ${escapeHtml(profText)}</div>` +
+    `<div><strong>Attached Sources:</strong> ${srcCount} document(s) &middot; <strong>Primary Export:</strong> Print-Ready PDF</div>`;
+}
+
+async function launchStartWizard(goWild) {
+  const title = document.getElementById("swTitle").value.trim();
+  const brief = document.getElementById("swBrief").value.trim();
+  if (title.length < 2 || brief.length < 8) {
+    showToast("Title and brief are required.", true);
+    setStartWizardStep(1);
+    return;
+  }
+  const btn = document.getElementById("btnGoWildLaunch");
+  if (btn) btn.disabled = true;
+  try {
+    const sources = [];
+    const fileInput = document.getElementById("swSourceFiles");
+    if (fileInput && fileInput.files && fileInput.files.length) {
+      for (const f of Array.from(fileInput.files)) {
+        sources.push({ filename: f.name, content_b64: await fileToBase64(f) });
+      }
+    }
+    const pasted = (document.getElementById("swSourcePaste").value || "").trim();
+    if (pasted) {
+      sources.push({ filename: "pasted_notes.txt", content_text: pasted });
+    }
+    const payload = {
+      title,
+      brief,
+      author_name: document.getElementById("swAuthor").value.trim() || "Isaiz James Tomey",
+      book_category: swCategory,
+      genre_module: document.getElementById("swModuleSelect").value,
+      total_target_words: Number(document.getElementById("swTargetWords").value || 30000),
+      structure_mode: document.getElementById("swStructureMode").value,
+      style_profile_id: document.getElementById("swStyleProfile").value,
+      style_guide: document.getElementById("swStyleNotes").value.trim(),
+      research_mode: document.getElementById("swResearchMode").value,
+      sources,
+      start_autopilot: Boolean(goWild),
+      auto_approve_stages: document.getElementById("swAutoApprove").checked,
+    };
+    const res = await api("/api/v1/books/quick-launch", { method: "POST", body: JSON.stringify(payload) });
+    showToast(goWild ? `Launched "${res.project.title}" in Go-Wild Autopilot!` : `Created "${res.project.title}".`);
+    await loadBooks();
+    const sel = document.getElementById("bookSelect");
+    if (sel) {
+      sel.value = res.project.id;
+      await loadSelectedBook();
+    }
+    switchTab("books");
+  } catch (err) {
+    showToast("Launch failed: " + err.message, true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function saveBookStyleAndStructure() {
+  if (!state.activeBook) return;
+  const profileId = (document.getElementById("bookStyleProfileSelect") || {}).value || "";
+  const structureMode = (document.getElementById("bookStructureSelect") || {}).value || "";
+  try {
+    await Promise.all([
+      api(`/api/v1/books/${encodeURIComponent(state.activeBook.id)}/style-profile`, {
+        method: "POST",
+        body: JSON.stringify({ style_profile_id: profileId }),
+      }),
+      api(`/api/v1/books/${encodeURIComponent(state.activeBook.id)}/structure`, {
+        method: "POST",
+        body: JSON.stringify({ structure_mode: structureMode }),
+      }),
+    ]);
+    showToast("Book author style & manuscript structure updated.");
+    await loadSelectedBook();
+  } catch (err) {
+    showToast("Update style & structure failed: " + err.message, true);
+  }
+}
+
+async function runManuscriptPolish() {
+  if (!state.activeBook) return;
+  try {
+    const res = await api(`/api/v1/books/${encodeURIComponent(state.activeBook.id)}/polish`, { method: "POST" });
+    const box = document.getElementById("polishReportBox");
+    if (box) {
+      box.style.display = "block";
+      const seams = (res.seam_issues || []).slice(0, 5).map(s => `<li>Seam echo ${escapeHtml(s.from_paragraph)} &rarr; ${escapeHtml(s.to_paragraph)}: ${escapeHtml(s.detail)}</li>`).join("");
+      const reps = (res.repetition_issues || []).slice(0, 5).map(r => `<li>Repeated phrase (${escapeHtml(r.first_paragraph)} &amp; ${escapeHtml(r.repeat_paragraph)}): "${escapeHtml(r.phrase)}"</li>`).join("");
+      box.innerHTML =
+        `<div><strong>Manuscript Polish &amp; Citations:</strong> <span class="badge ${res.passed ? "ok" : "bad"}">${res.polish_score}/100</span> &middot; ` +
+        `${res.paragraph_count} ${res.structure_mode === "chapters" ? "paragraphs (Chapters)" : "numbered paragraphs"} &middot; ` +
+        `${(res.total_words || 0).toLocaleString()} words &middot; ` +
+        `${res.citations_compiled} compiled citations (${res.sources_count} sources)</div>` +
+        (seams || reps ? `<ul style="margin:6px 0 0 18px;">${seams}${reps}</ul>` : `<div style="color:var(--ok);margin-top:4px;">Clean transitions, low repetition, ready for print-ready PDF export.</div>`);
+    }
+    showToast(`Manuscript polish complete: ${res.polish_score}/100 (${res.citations_compiled} citations compiled).`);
+  } catch (err) {
+    showToast("Manuscript polish failed: " + err.message, true);
   }
 }
 

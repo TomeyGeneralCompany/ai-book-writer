@@ -30,6 +30,49 @@ from .style_gate import count_words, split_paragraphs_and_sentences
 DEFAULT_OWNER_PROFILE_ID = "tomey_owner_default"
 
 STYLE_SCOPE_MODES: Tuple[str, ...] = ("all", "nonfiction", "fiction", "fields")
+STRUCTURE_MODES: Tuple[str, ...] = ("numbered_paragraphs", "chapters")
+PARAGRAPH_NUMBER_FORMATS: Tuple[str, ...] = ("bracket", "plain_dot", "section_sign")
+
+_LEADING_PARA_NUM_RE = re.compile(
+    r"^(?:\[\s*\d{1,5}\s*\]|§\s*\d{1,5}\.?|\d{1,5}\.)\s+"
+)
+_CHAPTER_HEADING_LINE_RE = re.compile(
+    r"(?im)^\s*(?:#{1,3}\s*)?chapter\s+(?:\d+|[ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten)\b[^\n]*$"
+)
+
+
+def normalize_structure_mode(val: Optional[str], *, allow_empty: bool = False) -> str:
+    raw = str(val or "").strip().lower()
+    if not raw:
+        return "" if allow_empty else "numbered_paragraphs"
+    if raw not in STRUCTURE_MODES:
+        raise ValueError(f"Invalid structure_mode '{raw}'. Choose from: {', '.join(STRUCTURE_MODES)}.")
+    return raw
+
+
+def normalize_paragraph_number_format(val: Optional[str], *, allow_empty: bool = False) -> str:
+    raw = str(val or "").strip().lower()
+    if not raw:
+        return "" if allow_empty else "bracket"
+    if raw not in PARAGRAPH_NUMBER_FORMATS:
+        raise ValueError(
+            f"Invalid paragraph_number_format '{raw}'. Choose from: {', '.join(PARAGRAPH_NUMBER_FORMATS)}."
+        )
+    return raw
+
+
+def format_paragraph_number(index: int, fmt: str = "bracket") -> str:
+    f = normalize_paragraph_number_format(fmt)
+    if f == "plain_dot":
+        return f"{index}."
+    if f == "section_sign":
+        return f"§{index}."
+    return f"[{index}]"
+
+
+def strip_leading_paragraph_number(text: str) -> str:
+    return _LEADING_PARA_NUM_RE.sub("", (text or "").strip(), count=1).strip()
+
 
 _WORD_RE = re.compile(r"\b[A-Za-z]+(?:['’][A-Za-z]+)*\b")
 _CONTRACTION_RE = re.compile(
@@ -98,6 +141,9 @@ class AuthorStyleProfile:
     max_exclamations_per_1k: Optional[float] = 2.0
     forbidden_phrases: List[str] = field(default_factory=list)
     preferred_terms: List[str] = field(default_factory=list)
+    structure_mode: str = "numbered_paragraphs"
+    paragraph_number_format: str = "bracket"
+    paragraph_start_index: int = 1
     source_summary: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -118,6 +164,9 @@ class AuthorStyleProfile:
             "max_exclamations_per_1k": self.max_exclamations_per_1k,
             "forbidden_phrases": list(self.forbidden_phrases),
             "preferred_terms": list(self.preferred_terms),
+            "structure_mode": normalize_structure_mode(self.structure_mode),
+            "paragraph_number_format": normalize_paragraph_number_format(self.paragraph_number_format),
+            "paragraph_start_index": 0 if int(self.paragraph_start_index) == 0 else 1,
             "source_summary": dict(self.source_summary),
         }
 
@@ -146,6 +195,9 @@ class AuthorStyleProfile:
             max_exclamations_per_1k=_opt_float("max_exclamations_per_1k"),
             forbidden_phrases=_clean_phrase_list(data.get("forbidden_phrases")),
             preferred_terms=_clean_phrase_list(data.get("preferred_terms")),
+            structure_mode=normalize_structure_mode(data.get("structure_mode") or "numbered_paragraphs"),
+            paragraph_number_format=normalize_paragraph_number_format(data.get("paragraph_number_format") or "bracket"),
+            paragraph_start_index=0 if int(data.get("paragraph_start_index", 1) or 0) == 0 else 1,
             source_summary=dict(data.get("source_summary") or {}),
         )
 
@@ -170,6 +222,8 @@ class StyleGuide:
     max_avg_paragraph_words: Optional[float] = None
     forbid_first_person: bool = False
     forbid_second_person: bool = False
+    structure_mode: Optional[str] = None
+    paragraph_number_format: Optional[str] = None
     priority: int = 10
 
     def matches_field(self, book_category: str, genre_module_id: str) -> bool:
@@ -204,6 +258,8 @@ class StyleGuide:
             "max_avg_paragraph_words": self.max_avg_paragraph_words,
             "forbid_first_person": bool(self.forbid_first_person),
             "forbid_second_person": bool(self.forbid_second_person),
+            "structure_mode": normalize_structure_mode(self.structure_mode, allow_empty=True) or None,
+            "paragraph_number_format": normalize_paragraph_number_format(self.paragraph_number_format, allow_empty=True) or None,
             "priority": int(self.priority),
         }
 
@@ -238,6 +294,8 @@ class StyleGuide:
             max_avg_paragraph_words=_opt_float("max_avg_paragraph_words"),
             forbid_first_person=bool(data.get("forbid_first_person", False)),
             forbid_second_person=bool(data.get("forbid_second_person", False)),
+            structure_mode=normalize_structure_mode(data.get("structure_mode"), allow_empty=True) or None,
+            paragraph_number_format=normalize_paragraph_number_format(data.get("paragraph_number_format"), allow_empty=True) or None,
             priority=int(data.get("priority", 10)),
         )
 
@@ -305,6 +363,9 @@ def build_default_owner_profile() -> AuthorStyleProfile:
         max_exclamations_per_1k=2.0,
         forbidden_phrases=list(DEFAULT_OWNER_FORBIDDEN_PHRASES),
         preferred_terms=[],
+        structure_mode="numbered_paragraphs",
+        paragraph_number_format="bracket",
+        paragraph_start_index=1,
         source_summary={
             "calibrated_from": "Tomey General Company Published Library (11 works, 3,090 sentences)",
             "baseline_mean_sentence_words": 21.4,
@@ -437,7 +498,31 @@ def extract_author_style_from_works(
         f"{punct_note}"
     )
 
+    # Detect whether the author writes in numbered paragraphs ([1], §1., 1.) or traditional chapters
+    bracket_hits = len(re.findall(r"(?m)^\s*\[\s*\d{1,5}\s*\]\s+", works_text))
+    section_hits = len(re.findall(r"(?m)^\s*§\s*\d{1,5}\.?\s+", works_text))
+    chapter_hits = len(_CHAPTER_HEADING_LINE_RE.findall(works_text))
+    if bracket_hits >= 2:
+        detected_structure = "numbered_paragraphs"
+        detected_num_fmt = "bracket"
+        detected_start = 0 if re.search(r"(?m)^\s*\[\s*0\s*\]\s+", works_text) else 1
+    elif section_hits >= 2:
+        detected_structure = "numbered_paragraphs"
+        detected_num_fmt = "section_sign"
+        detected_start = 1
+    elif chapter_hits >= 2:
+        detected_structure = "chapters"
+        detected_num_fmt = "bracket"
+        detected_start = 1
+    else:
+        detected_structure = "numbered_paragraphs"
+        detected_num_fmt = "bracket"
+        detected_start = 1
+
     return AuthorStyleProfile(
+        structure_mode=detected_structure,
+        paragraph_number_format=detected_num_fmt,
+        paragraph_start_index=detected_start,
         id=profile_id,
         name=name.strip(),
         description=description.strip() or f"Extracted from {metrics['word_count']} words ({metrics['sentence_count']} sentences) of supplied works.",
@@ -512,6 +597,36 @@ def _phrase_pattern(phrase: str) -> re.Pattern[str]:
     return re.compile(rf"(?<!\w){esc}(?!\w)", re.IGNORECASE)
 
 
+def resolve_manuscript_structure(
+    *,
+    profile: Optional[AuthorStyleProfile],
+    matching_guides: Sequence[StyleGuide] = (),
+    book_category: str = "nonfiction",
+    genre_module_id: str = "",
+    project_structure_mode: str = "",
+) -> Tuple[str, str, int]:
+    """Resolve (structure_mode, paragraph_number_format, paragraph_start_index) from project -> guides -> profile."""
+    active = profile or build_default_owner_profile()
+    mode = normalize_structure_mode(active.structure_mode)
+    fmt = normalize_paragraph_number_format(active.paragraph_number_format)
+    start_idx = 0 if int(active.paragraph_start_index) == 0 else 1
+
+    guides = sorted(
+        [g for g in matching_guides if g.matches_field(book_category, genre_module_id)],
+        key=lambda g: (g.priority, g.name.lower()),
+    )
+    for g in guides:
+        if g.structure_mode:
+            mode = normalize_structure_mode(g.structure_mode)
+        if g.paragraph_number_format:
+            fmt = normalize_paragraph_number_format(g.paragraph_number_format)
+
+    proj_override = normalize_structure_mode(project_structure_mode, allow_empty=True)
+    if proj_override:
+        mode = proj_override
+    return mode, fmt, start_idx
+
+
 def evaluate_author_style_gate(
     prose: str,
     *,
@@ -520,6 +635,7 @@ def evaluate_author_style_gate(
     book_category: str = "nonfiction",
     genre_module_id: str = "",
     is_narrative: bool = True,
+    project_structure_mode: str = "",
 ) -> AuthorStyleGateResult:
     """Deterministically enforce the active Author Style Profile and all matching field-scoped Style Guides."""
     active = profile or build_default_owner_profile()
@@ -731,6 +847,29 @@ def evaluate_author_style_gate(
                 )
             )
 
+    # Enforce numbered-paragraph structure (no artificial Chapter headings inside prose)
+    eff_structure, _, _ = resolve_manuscript_structure(
+        profile=active,
+        matching_guides=guides,
+        book_category=book_category,
+        genre_module_id=genre_module_id,
+        project_structure_mode=project_structure_mode,
+    )
+    if eff_structure == "numbered_paragraphs":
+        chap_hit = _CHAPTER_HEADING_LINE_RE.search(prose or "")
+        if chap_hit:
+            violations.append(
+                AuthorStyleViolation(
+                    code="STYLE_CHAPTER_HEADING_FORBIDDEN",
+                    message=(
+                        "This book uses continuous numbered paragraphs (not chapters). "
+                        f"Remove the chapter heading '{chap_hit.group(0).strip()}' and write continuous prose paragraphs."
+                    ),
+                    snippet=chap_hit.group(0).strip()[:120],
+                    source=active.name,
+                )
+            )
+
     # Compute 0-100 style match score
     score = 100.0
     if metrics["sentence_count"] >= 4 and active.target_avg_sentence_words > 0:
@@ -767,6 +906,7 @@ def render_style_directives_block(
     book_category: str = "nonfiction",
     genre_module_id: str = "",
     project_style_guide: str = "",
+    project_structure_mode: str = "",
 ) -> str:
     """Render the active Author Style Profile and all matching field-scoped Style Guides for prompt injection."""
     active = profile or build_default_owner_profile()
@@ -785,6 +925,23 @@ def render_style_directives_block(
     if active.max_exclamations_per_1k is not None and active.max_exclamations_per_1k <= 2.0:
         cadence_bits.append("avoid exclamation marks")
     parts.append("Measured Cadence Targets: " + "; ".join(cadence_bits) + ".")
+    eff_structure, eff_num_fmt, eff_start = resolve_manuscript_structure(
+        profile=active,
+        matching_guides=guides,
+        book_category=book_category,
+        genre_module_id=genre_module_id,
+        project_structure_mode=project_structure_mode,
+    )
+    if eff_structure == "numbered_paragraphs":
+        sample_nums = ", ".join(format_paragraph_number(eff_start + i, eff_num_fmt) for i in range(3))
+        parts.append(
+            f"MANUSCRIPT STRUCTURE: NUMBERED PARAGRAPHS ({sample_nums} ...). "
+            "Do NOT write 'Chapter 1', 'Chapter 2', or chapter headings. "
+            "Write continuous, substantial, self-contained paragraphs; paragraph numbers are assigned sequentially across the entire work on export."
+        )
+    else:
+        parts.append("MANUSCRIPT STRUCTURE: CHAPTERED BOOK. Organize narrative progression across chapters cleanly.")
+
     if active.forbidden_phrases:
         parts.append("Banned Phrases (Profile): " + ", ".join(active.forbidden_phrases[:15]))
     if active.preferred_terms:

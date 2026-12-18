@@ -41,6 +41,9 @@ class UpsertStyleProfileRequest(BaseModel):
     max_exclamations_per_1k: Optional[float] = Field(default=2.0, ge=0.0, le=100.0)
     forbidden_phrases: List[str] = Field(default_factory=list)
     preferred_terms: List[str] = Field(default_factory=list)
+    structure_mode: str = Field(default="numbered_paragraphs", max_length=32)
+    paragraph_number_format: str = Field(default="bracket", max_length=24)
+    paragraph_start_index: int = Field(default=1, ge=0, le=1)
     activate: bool = False
 
 
@@ -75,6 +78,8 @@ class UpsertStyleGuideRequest(BaseModel):
     max_avg_paragraph_words: Optional[float] = Field(default=None, ge=60.0, le=800.0)
     forbid_first_person: bool = False
     forbid_second_person: bool = False
+    structure_mode: Optional[str] = Field(default=None, max_length=32)
+    paragraph_number_format: Optional[str] = Field(default=None, max_length=24)
     priority: int = Field(default=10, ge=0, le=1000)
 
 

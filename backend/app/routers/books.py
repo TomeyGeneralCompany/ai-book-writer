@@ -6,7 +6,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, status
-from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
 from ..book_ledger import LEDGER_CATEGORIES, book_ledger
@@ -20,7 +20,8 @@ from ..lotus_context import (
 )
 from ..qwen_controller import qwen_controller
 from ..style_gate import count_words, lint_beat_prose
-from ..style_profiles import evaluate_author_style_gate
+from ..pdf_export import render_manuscript_pdf
+from ..style_profiles import evaluate_author_style_gate, resolve_manuscript_structure
 
 router = APIRouter(prefix="/books", tags=["books"])
 
@@ -31,6 +32,8 @@ class CreateBookRequest(BaseModel):
     style_guide: str = Field(default="", max_length=6000)
     voice_sample: str = Field(default="", max_length=3000)
     style_profile_id: str = Field(default="", max_length=80)
+    structure_mode: str = Field(default="", max_length=32)
+    author_name: str = Field(default="Isaiz James Tomey", max_length=160)
     book_category: str = Field(default=DEFAULT_BOOK_CATEGORY, max_length=40)
     genre_module: str = Field(default=DEFAULT_GENRE_MODULE, max_length=80)
     research_mode: Optional[str] = Field(default=None, max_length=40)
@@ -64,6 +67,34 @@ class UpdateVoiceRequest(BaseModel):
 
 class UpdateStyleProfileRequest(BaseModel):
     style_profile_id: str = Field(default="", max_length=80)
+
+
+class UpdateStructureRequest(BaseModel):
+    structure_mode: Optional[str] = Field(default=None, max_length=32)
+    author_name: Optional[str] = Field(default=None, max_length=160)
+
+
+class QuickLaunchSourceItem(BaseModel):
+    filename: str = Field(..., min_length=1, max_length=160)
+    content_text: str = Field(default="", max_length=2_000_000)
+    content_b64: str = Field(default="", max_length=4_000_000)
+
+
+class QuickLaunchBookRequest(BaseModel):
+    title: str = Field(..., min_length=2, max_length=240)
+    brief: str = Field(..., min_length=8, max_length=16000)
+    author_name: str = Field(default="Isaiz James Tomey", max_length=160)
+    book_category: str = Field(default=DEFAULT_BOOK_CATEGORY, max_length=40)
+    genre_module: str = Field(default=DEFAULT_GENRE_MODULE, max_length=80)
+    total_target_words: int = Field(default=30000, ge=2000, le=250000)
+    structure_mode: str = Field(default="", max_length=32)
+    style_profile_id: str = Field(default="", max_length=80)
+    style_guide: str = Field(default="", max_length=6000)
+    research_mode: Optional[str] = Field(default=None, max_length=40)
+    sources: List[QuickLaunchSourceItem] = Field(default_factory=list)
+    start_autopilot: bool = True
+    auto_approve_stages: bool = True
+    model: Optional[str] = None
 
 
 class UpdateModuleRequest(BaseModel):
@@ -148,6 +179,8 @@ async def create_book(req: CreateBookRequest) -> Dict[str, Any]:
         style_guide=req.style_guide,
         voice_sample=req.voice_sample,
         style_profile_id=req.style_profile_id,
+        structure_mode=req.structure_mode,
+        author_name=req.author_name,
         book_category=mod.category,
         genre_module=mod.id,
         research_mode=research_mode,
@@ -159,6 +192,96 @@ async def create_book(req: CreateBookRequest) -> Dict[str, Any]:
         prose_anchor_words=req.prose_anchor_words or cfg["prose_anchor_words"],
     )
     return {"ok": True, "project": proj}
+
+
+@router.post("/quick-launch")
+async def quick_launch_book(req: QuickLaunchBookRequest) -> Dict[str, Any]:
+    """Start Setup Wizard ('Go Wild') atomic book creation + source attach + hands-free Autopilot launch."""
+    ed_check = check_editorial_input(req.title, req.brief, req.style_guide)
+    if not ed_check.passed:
+        raise HTTPException(status_code=422, detail=ed_check.public_message or PUBLIC_REFUSAL_MESSAGE)
+    cfg = qwen_controller.get_config()
+    try:
+        mod = resolve_genre_module(req.book_category, req.genre_module, strict=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    rmode = normalize_research_mode(req.research_mode, mod)
+    clamped_total, calc_beats, calc_min, calc_target = compute_book_sizing(req.total_target_words, mod)
+    try:
+        proj = book_ledger.create_project(
+            title=req.title,
+            brief=req.brief,
+            style_guide=req.style_guide,
+            style_profile_id=req.style_profile_id,
+            structure_mode=req.structure_mode,
+            author_name=req.author_name,
+            book_category=mod.category,
+            genre_module=mod.id,
+            research_mode=rmode,
+            total_target_words=clamped_total,
+            target_beats=calc_beats,
+            min_words=calc_min,
+            target_words=calc_target,
+            prose_anchor_words=cfg["prose_anchor_words"],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    attached_sources = []
+    for src_item in req.sources[:12]:
+        txt = (src_item.content_text or "").strip()
+        if src_item.content_b64:
+            try:
+                decoded = decode_uploaded_source(src_item.filename, src_item.content_b64)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+            txt = f"{txt}\n\n{decoded}".strip() if txt else decoded
+        if txt:
+            ed_src = check_editorial_input(src_item.filename, txt[:4000])
+            if not ed_src.passed:
+                raise HTTPException(status_code=422, detail=ed_src.public_message or PUBLIC_REFUSAL_MESSAGE)
+            doc = book_ledger.add_source_document(
+                proj["id"],
+                filename=src_item.filename,
+                content_text=txt,
+                revoke_gates=False,
+            )
+            attached_sources.append(doc)
+
+    autopilot_info = None
+    if req.start_autopilot:
+        try:
+            autopilot_info = qwen_controller.start_autopilot(
+                proj["id"],
+                model=req.model,
+                auto_approve_stages=req.auto_approve_stages,
+            )
+        except ControllerPolicyError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    prof = book_ledger.get_active_style_profile(proj["id"])
+    guides = book_ledger.get_matching_style_guides(mod.category, mod.id, enabled_only=True)
+    smode, nfmt, sidx = resolve_manuscript_structure(
+        profile=prof,
+        matching_guides=guides,
+        book_category=mod.category,
+        genre_module_id=mod.id,
+        project_structure_mode=proj.get("structure_mode") or "",
+    )
+    return {
+        "ok": True,
+        "project": book_ledger.get_project(proj["id"]),
+        "attached_sources_count": len(attached_sources),
+        "manuscript_structure": {
+            "structure_mode": smode,
+            "paragraph_number_format": nfmt,
+            "paragraph_start_index": sidx,
+        },
+        "active_style_profile": prof.to_dict(),
+        "matching_style_guides": [g.to_dict() for g in guides],
+        "autopilot": autopilot_info,
+    }
 
 
 @router.get("/{project_id}")
@@ -200,7 +323,24 @@ async def get_book(project_id: str) -> Dict[str, Any]:
         "source_documents": source_documents,
         "evidence_archive": evidence_archive,
         "autopilot": qwen_controller.autopilot_status(project_id),
-        "active_style_profile": book_ledger.get_active_style_profile(project_id).to_dict(),
+        "active_style_profile": (active_prof := book_ledger.get_active_style_profile(project_id)).to_dict(),
+        "manuscript_structure": (
+            lambda _res: {
+                "structure_mode": _res[0],
+                "paragraph_number_format": _res[1],
+                "paragraph_start_index": _res[2],
+            }
+        )(
+            resolve_manuscript_structure(
+                profile=active_prof,
+                matching_guides=book_ledger.get_matching_style_guides(
+                    proj["book_category"], proj["genre_module"], enabled_only=True
+                ),
+                book_category=proj["book_category"],
+                genre_module_id=proj["genre_module"],
+                project_structure_mode=proj.get("structure_mode") or "",
+            )
+        ),
         "matching_style_guides": [
             g.to_dict()
             for g in book_ledger.get_matching_style_guides(
@@ -461,6 +601,42 @@ async def export_book_html(project_id: str) -> HTMLResponse:
     if not doc:
         raise HTTPException(status_code=404, detail="Book project not found")
     return HTMLResponse(doc)
+
+
+@router.get("/{project_id}/export.pdf")
+async def export_book_pdf(project_id: str) -> Response:
+    ms = book_ledger.assemble_manuscript(project_id)
+    if not ms:
+        raise HTTPException(status_code=404, detail="Book project not found")
+    pdf_bytes = render_manuscript_pdf(ms)
+    safe_name = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in ms["title"]).strip("_")[:80] or "book"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{safe_name}.pdf"'},
+    )
+
+
+@router.post("/{project_id}/structure")
+async def set_book_structure(project_id: str, req: UpdateStructureRequest) -> Dict[str, Any]:
+    try:
+        proj = book_ledger.update_project_structure(
+            project_id,
+            structure_mode=req.structure_mode,
+            author_name=req.author_name,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "project": proj}
+
+
+@router.post("/{project_id}/polish")
+async def polish_book_manuscript(project_id: str) -> Dict[str, Any]:
+    try:
+        return qwen_controller.run_manuscript_polish_and_citations(project_id)
+    except ControllerPolicyError as exc:
+        code = 404 if exc.code == "PROJECT_NOT_FOUND" else 400
+        raise HTTPException(status_code=code, detail=str(exc))
 
 
 @router.get("/{project_id}/sources")
