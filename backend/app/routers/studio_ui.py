@@ -1,4 +1,4 @@
-"""Tomey General Company, LLC — Qwen Book Studio Web UI (WALT / MAVIS / LOTUS visual standard)."""
+"""Tomey General Company, LLC — Qwen Book Studio Web UI (Flat Tomey General Crimson + Turquoise AENEAS standard)."""
 
 from __future__ import annotations
 
@@ -13,358 +13,388 @@ STUDIO_HTML = r"""<!DOCTYPE html>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Tomey General Company — Qwen Book Studio</title>
+  <link rel="icon" href="/brand/logo.png" type="image/png" />
+  <meta name="theme-color" content="#d8001b" />
   <style>
     :root {
-      --bg: #000000;
-      --crimson: #c9031e;
-      --crimson-dark: #a20218;
-      --teal: #00beb6;
-      --teal-hover: #009f99;
-      --teal-active: #00948e;
-      --teal-sub: #009e9a;
-      --teal-input: #008f8b;
-      --teal-btn: #00a9a2;
-      --teal-console: #00736f;
-      --border-aqua: #00c4bf;
+      --crimson: #d8001b;
+      --crimson-btn: #c9031e;
+      --crimson-hover: #ad0219;
+      --crimson-dark: #9e0217;
+      --teal: #00c2be;
+      --teal-sub: rgba(0, 0, 0, 0.08);
+      --teal-console: rgba(0, 0, 0, 0.20);
+      --teal-input: #ffffff;
       --white: #ffffff;
-      --muted: rgba(255, 255, 255, 0.84);
-      --line: rgba(255, 255, 255, 0.65);
+      --ink: #0f172a;
+      --muted: rgba(255, 255, 255, 0.90);
+      --line: rgba(255, 255, 255, 0.35);
+      --line-strong: rgba(255, 255, 255, 0.72);
+      --accent: #ffffff;
+      --ok: #eafff5;
+      --radius: 9px;
     }
 
     * { box-sizing: border-box; }
     html, body {
       margin: 0;
       padding: 0;
-      background: var(--bg);
+      min-height: 100%;
+      background: var(--crimson);
       color: var(--white);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-size: 15px;
+      line-height: 1.45;
       -webkit-font-smoothing: antialiased;
     }
 
-    .shell {
-      display: grid;
-      grid-template-columns: 233px minmax(0, 1fr);
-      gap: 22px;
-      max-width: 1462px;
+    /* AENEAS Full-Width Page Shell on Crimson Canvas */
+    .page {
+      max-width: 1440px;
       margin: 0 auto;
-      padding: 18px 20px 44px;
-      min-height: 100vh;
-    }
-
-    /* Sidebar (WALT / MAVIS exact geometry) */
-    .sidebar {
+      padding: 14px 24px 36px;
       display: flex;
       flex-direction: column;
       gap: 14px;
     }
 
-    .brand-card {
-      background: var(--crimson);
-      border: 3px solid var(--border-aqua);
-      border-radius: 15px;
-      height: 145px;
+    /* Top Bar on Crimson (AENEAS exact header structure) */
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 4px 0;
+    }
+    .brand {
       display: flex;
       align-items: center;
-      justify-content: center;
-      padding: 12px;
-      overflow: hidden;
+      gap: 14px;
+      border: 0;
+      background: transparent;
+      color: #ffffff;
+      cursor: pointer;
+      text-align: left;
+      padding: 0;
     }
-    .brand-card img {
-      max-width: 100%;
-      max-height: 118px;
+    .brand img {
+      width: 84px;
+      height: 84px;
+      border-radius: 50%;
+      background: #ffffff;
+      padding: 5px;
       object-fit: contain;
       display: block;
+      flex-shrink: 0;
     }
-
-    .nav-list {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
+    .brand-name {
+      font-size: 32px;
+      font-weight: 800;
+      line-height: 1;
+      letter-spacing: 0.01em;
     }
-
-    .nav-btn {
-      width: 100%;
-      text-align: left;
-      background: var(--teal);
-      color: var(--white);
-      border: none;
-      border-radius: 13px;
-      font-size: 18px;
-      font-weight: 700;
-      padding: 16px 19px;
-      cursor: pointer;
-      transition: background 0.14s ease, box-shadow 0.14s ease;
-      letter-spacing: 0.2px;
-    }
-    .nav-btn:hover { background: var(--teal-hover); }
-    .nav-btn.active {
-      background: var(--teal-active);
-      box-shadow: 0 0 0 2px #ffffff inset;
-    }
-
-    .status-card {
-      background: var(--teal);
-      border-radius: 13px;
-      padding: 16px;
+    .brand-sub {
+      font-size: 13.5px;
+      font-weight: 600;
+      opacity: 0.92;
       margin-top: 4px;
+    }
+
+    .topnav {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .nav-btn {
+      border: 0;
+      border-left: 1px solid var(--line);
+      background: transparent;
+      color: rgba(255, 255, 255, 0.88);
+      padding: 10px 16px;
+      font-size: 14.5px;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: color 0.14s ease;
+    }
+    .nav-btn:first-child { border-left: 0; }
+    .nav-btn:hover,
+    .nav-btn.active { color: #ffffff; }
+    .nav-btn.active {
+      text-decoration: underline;
+      text-underline-offset: 7px;
+      text-decoration-thickness: 2px;
+    }
+
+    /* Flat Turquoise Cards (AENEAS exact card geometry) */
+    .card,
+    .panel {
+      background: var(--teal);
+      border-radius: var(--radius);
+      padding: 16px 20px;
       display: flex;
       flex-direction: column;
+      gap: 14px;
+    }
+    .status-strip {
+      flex-direction: row;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .status-left {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 260px;
+      flex: 1;
+    }
+    .status-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
       gap: 10px;
     }
     .status-title {
-      font-size: 16px;
+      font-size: 17px;
       font-weight: 800;
-      display: flex;
+      display: inline-flex;
       align-items: center;
       gap: 8px;
-      letter-spacing: 0.3px;
+      text-transform: uppercase;
+      letter-spacing: 0.02em;
     }
     .dot {
-      width: 11px;
-      height: 11px;
+      width: 10px;
+      height: 10px;
       border-radius: 50%;
       display: inline-block;
-      background: #9cff57;
-      box-shadow: 0 0 8px rgba(156, 255, 87, 0.9);
+      background: #ffffff;
+      box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.35);
       flex-shrink: 0;
     }
     .dot.paused {
-      background: #ff4757;
-      box-shadow: 0 0 8px rgba(255, 71, 87, 0.9);
+      background: var(--crimson-btn);
+      box-shadow: 0 0 0 2px #ffffff;
     }
     .dot.busy {
       background: #ffe066;
-      box-shadow: 0 0 8px rgba(255, 224, 102, 0.9);
+      box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.55);
     }
 
     .status-kv {
-      font-size: 12.5px;
+      font-size: 13px;
       line-height: 1.45;
       color: var(--white);
-      background: var(--teal-sub);
-      border-radius: 8px;
-      padding: 10px;
+      background: rgba(0, 0, 0, 0.12);
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      padding: 8px 11px;
       word-break: break-word;
+      font-variant-numeric: tabular-nums;
+    }
+    .status-strip .status-kv {
+      background: transparent;
+      border: 0;
+      padding: 0;
+      font-size: 13.5px;
+      opacity: 0.96;
     }
     .status-kv strong { font-weight: 800; }
 
     .clearance-pill {
-      display: block;
-      text-align: center;
-      padding: 8px 10px;
-      border-radius: 8px;
-      font-size: 12px;
-      font-weight: 800;
-      letter-spacing: 0.6px;
-      text-transform: uppercase;
-      border: 1.5px solid #ffffff;
-    }
-    .clearance-pill.passed { background: #007d59; color: #ffffff; }
-    .clearance-pill.pending { background: var(--teal-input); color: #ffffff; }
-    .clearance-pill.rejected { background: var(--crimson); color: #ffffff; }
-
-    /* Main Column */
-    .workspace {
-      display: flex;
-      flex-direction: column;
-      gap: 18px;
-      min-width: 0;
-    }
-
-    .hero-header {
-      min-height: 145px;
-      display: flex;
+      display: inline-flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 18px;
-      padding: 4px 6px;
-    }
-    .hero-left {
-      display: flex;
-      align-items: center;
-      gap: 20px;
-      min-width: 0;
-    }
-    .separator {
-      height: 100px;
-      border-left: 3px solid #ffffff;
-      flex-shrink: 0;
-    }
-    .hero-titles {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      min-width: 0;
-    }
-    .hero-titles strong {
-      font-size: 64px;
+      padding: 3px 10px;
+      border-radius: 6px;
+      font-size: 11.5px;
       font-weight: 800;
-      line-height: 0.96;
-      letter-spacing: 1px;
+      letter-spacing: 0.04em;
       text-transform: uppercase;
+      border: 1px solid var(--line-strong);
+      background: rgba(0, 0, 0, 0.14);
       color: #ffffff;
     }
-    .hero-titles span {
-      font-size: 15px;
-      font-weight: 600;
-      color: var(--muted);
-      letter-spacing: 0.4px;
-    }
-    .seal-box {
-      flex-shrink: 0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }
-    .seal-box img {
-      width: 96px;
-      height: 96px;
+    .clearance-pill.passed { background: #007d59; border-color: #ffffff; }
+    .clearance-pill.pending { background: rgba(0, 0, 0, 0.16); }
+    .clearance-pill.rejected { background: var(--crimson-btn); border-color: #ffffff; }
+
+    .seal-inline {
+      width: 50px;
+      height: 50px;
       object-fit: contain;
       display: block;
+      flex-shrink: 0;
     }
 
-    /* Live Streaming Banner */
+    /* Live Streaming Banner & Toast Notice (AENEAS .banner) */
     .live-banner {
       display: none;
-      background: var(--crimson);
+      background: var(--teal);
       border: 2px solid #ffffff;
-      border-radius: 10px;
-      padding: 12px 18px;
+      border-radius: var(--radius);
+      padding: 12px 16px;
       align-items: center;
       justify-content: space-between;
       gap: 14px;
       font-size: 14px;
-      font-weight: 700;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
     }
     .live-banner.visible { display: flex; }
 
-    /* Toast / Notice */
     .toast {
       display: none;
-      background: var(--teal-console);
+      background: var(--teal);
       border: 2px solid #ffffff;
-      border-radius: 10px;
+      border-radius: var(--radius);
       padding: 12px 16px;
       font-size: 14px;
       font-weight: 700;
     }
     .toast.visible { display: block; }
-    .toast.err { background: var(--crimson); }
+    .toast.err { background: var(--crimson-btn); }
 
-    /* Panels & Subcards (WALT / MAVIS exact palette) */
-    .tab-pane { display: none; flex-direction: column; gap: 18px; }
-    .tab-pane.active { display: flex; }
-
-    .panel {
-      background: var(--teal);
-      border-radius: 10px;
-      padding: 20px;
+    /* Workspace & Tabs */
+    .workspace {
       display: flex;
       flex-direction: column;
       gap: 14px;
+      min-width: 0;
     }
+    .tab-pane { display: none; flex-direction: column; gap: 14px; }
+    .tab-pane.active { display: flex; }
+
     .panel-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
       flex-wrap: wrap;
-      border-bottom: 1.5px solid rgba(255, 255, 255, 0.45);
+      border-bottom: 1px solid var(--line);
       padding-bottom: 10px;
     }
     .panel-head h2 {
       margin: 0;
-      font-size: 21px;
+      font-size: 19px;
       font-weight: 800;
-      letter-spacing: 0.4px;
+      letter-spacing: 0.02em;
       text-transform: uppercase;
     }
     .panel-sub {
-      font-size: 13px;
+      font-size: 13.5px;
       color: var(--muted);
-      margin: 0;
+      margin: 2px 0 0;
     }
 
+    /* Framed Inner Box inside Turquoise (AENEAS .inner-box) */
     .subcard {
       background: var(--teal-sub);
-      border-radius: 10px;
-      padding: 16px;
+      border: 1px solid var(--line-strong);
+      border-radius: 8px;
+      padding: 14px 16px;
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      gap: 11px;
     }
     .subcard h3 {
       margin: 0;
       font-size: 15px;
       font-weight: 800;
       text-transform: uppercase;
-      letter-spacing: 0.4px;
+      letter-spacing: 0.02em;
+    }
+    .subcard h4 {
+      margin: 2px 0;
+      font-size: 14px;
+      font-weight: 800;
     }
 
-    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
-    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
     .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 
+    /* Form Controls — AENEAS crisp white inputs with dark slate text */
     label.field {
       display: flex;
       flex-direction: column;
       gap: 5px;
       font-size: 12.5px;
-      font-weight: 700;
-      letter-spacing: 0.3px;
-      text-transform: uppercase;
+      font-weight: 800;
+      letter-spacing: 0.02em;
     }
     input[type="text"],
     input[type="number"],
     input[type="url"],
+    input[type="search"],
+    input[type="file"],
     select,
     textarea {
       width: 100%;
-      background: var(--teal-input);
-      border: 1px solid rgba(255, 255, 255, 0.65);
-      border-radius: 7px;
-      color: #ffffff;
+      background: #ffffff;
+      border: 0;
+      border-radius: 6px;
+      color: var(--ink);
       padding: 9px 11px;
       font-size: 14px;
+      font-weight: 600;
       font-family: inherit;
       outline: none;
     }
-    input::placeholder, textarea::placeholder { color: rgba(255, 255, 255, 0.65); }
-    input:focus, select:focus, textarea:focus {
-      border-color: #ffffff;
-      box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.3);
+    input[type="file"] {
+      padding: 7px 9px;
+      font-size: 13px;
     }
-    textarea { min-height: 92px; resize: vertical; line-height: 1.45; }
+    input::placeholder,
+    textarea::placeholder {
+      color: rgba(15, 23, 42, 0.50);
+      font-weight: 500;
+    }
+    input:focus,
+    select:focus,
+    textarea:focus {
+      box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px var(--crimson-btn);
+    }
+    textarea {
+      min-height: 92px;
+      resize: vertical;
+      line-height: 1.5;
+      font-weight: 500;
+    }
 
     label.check {
       display: flex;
       align-items: center;
       gap: 8px;
-      font-size: 13.5px;
+      font-size: 13px;
       font-weight: 700;
       cursor: pointer;
-      background: var(--teal-input);
-      border: 1px solid rgba(255, 255, 255, 0.45);
-      border-radius: 7px;
-      padding: 8px 11px;
+      background: rgba(255, 255, 255, 0.12);
+      border: 1px solid var(--line-strong);
+      border-radius: 6px;
+      padding: 7px 10px;
+      color: #ffffff;
     }
     label.check input[type="checkbox"] {
       width: 16px;
       height: 16px;
-      accent-color: #ffffff;
+      accent-color: var(--crimson-btn);
       cursor: pointer;
+      flex-shrink: 0;
     }
 
+    /* Buttons — AENEAS Crimson Primary + Transparent White-Outline Secondary */
     .btn {
-      background: var(--teal-btn);
+      background: var(--crimson-btn);
       color: #ffffff;
-      border: 1.5px solid rgba(255, 255, 255, 0.85);
-      border-radius: 8px;
-      padding: 9px 15px;
+      border: 0;
+      border-radius: 7px;
+      padding: 10px 16px;
       font-size: 13.5px;
       font-weight: 800;
-      letter-spacing: 0.3px;
       cursor: pointer;
       transition: background 0.12s ease, transform 0.08s ease;
       text-decoration: none;
@@ -372,50 +402,72 @@ STUDIO_HTML = r"""<!DOCTYPE html>
       align-items: center;
       justify-content: center;
       gap: 6px;
+      white-space: nowrap;
     }
-    .btn:hover { background: var(--teal-hover); }
+    .btn:hover { background: var(--crimson-hover); }
     .btn:active { transform: translateY(1px); }
     .btn:disabled { opacity: 0.55; cursor: not-allowed; }
-    .btn.secondary { background: var(--teal-input); }
-    .btn.secondary:hover { background: var(--teal-console); }
-    .btn.danger { background: var(--crimson); border-color: #ffffff; }
+    .btn.primary { background: var(--crimson-btn); color: #ffffff; border: 0; }
+    .btn.primary:hover { background: var(--crimson-hover); }
+    .btn.secondary {
+      background: transparent;
+      color: #ffffff;
+      border: 1px solid var(--line-strong);
+    }
+    .btn.secondary:hover { background: rgba(255, 255, 255, 0.16); }
+    .btn.danger {
+      background: var(--crimson-btn);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.85);
+    }
     .btn.danger:hover { background: var(--crimson-dark); }
-    .btn.small { padding: 6px 10px; font-size: 12px; }
+    .btn.small { padding: 6px 12px; font-size: 12.5px; }
 
-    /* Stage Stepper */
+    /* Stage Stepper — AENEAS White Progress Pill Style */
     .stage-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
       gap: 10px;
     }
     .stage-box {
-      background: var(--teal-input);
-      border: 1.5px solid rgba(255, 255, 255, 0.55);
-      border-radius: 9px;
-      padding: 11px;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 10px 12px;
       display: flex;
       flex-direction: column;
       gap: 6px;
     }
+    .stage-box::before {
+      content: "";
+      display: block;
+      height: 8px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.35);
+      width: 100%;
+    }
     .stage-box.passed {
-      background: #007d59;
+      background: rgba(255, 255, 255, 0.14);
       border-color: #ffffff;
+    }
+    .stage-box.passed::before {
+      background: #ffffff;
     }
     .stage-name {
       font-size: 12px;
       font-weight: 800;
       text-transform: uppercase;
-      letter-spacing: 0.5px;
+      letter-spacing: 0.03em;
     }
     .stage-meta {
       font-size: 11.5px;
       color: var(--muted);
     }
 
-    /* Console & Prose Boxes */
+    /* Console & Prose Reading Boxes */
     .console-box {
       background: var(--teal-console);
-      border: 1px solid rgba(255, 255, 255, 0.55);
+      border: 1px solid var(--line-strong);
       border-radius: 8px;
       padding: 14px;
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -425,53 +477,58 @@ STUDIO_HTML = r"""<!DOCTYPE html>
       word-break: break-word;
       max-height: 440px;
       overflow-y: auto;
+      font-variant-numeric: tabular-nums;
     }
     .prose-box {
       background: var(--teal-console);
-      border: 1px solid rgba(255, 255, 255, 0.65);
+      border: 1px solid var(--line-strong);
       border-radius: 8px;
       padding: 18px;
-      font-size: 15px;
+      font-size: 15.5px;
       line-height: 1.72;
       white-space: pre-wrap;
       max-height: 520px;
       overflow-y: auto;
     }
 
-    /* Tables */
+    /* Tables — AENEAS clean hairline rows */
     .table-wrap { overflow-x: auto; }
     table {
       width: 100%;
       border-collapse: collapse;
       font-size: 13px;
+      font-variant-numeric: tabular-nums;
     }
     th, td {
       text-align: left;
       padding: 9px 10px;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.28);
+      border-bottom: 1px solid var(--line);
       vertical-align: top;
     }
     th {
       font-size: 11.5px;
+      font-weight: 800;
       text-transform: uppercase;
-      letter-spacing: 0.5px;
-      background: var(--teal-input);
+      letter-spacing: 0.04em;
+      background: rgba(0, 0, 0, 0.14);
     }
-    tr:hover td { background: rgba(0, 0, 0, 0.12); }
+    tr:hover td { background: rgba(255, 255, 255, 0.12); }
 
     .badge {
       display: inline-block;
       padding: 2px 8px;
-      border-radius: 6px;
+      border-radius: 5px;
       font-size: 11px;
       font-weight: 800;
       text-transform: uppercase;
-      border: 1px solid rgba(255, 255, 255, 0.75);
-      background: var(--teal-input);
+      border: 1px solid var(--line-strong);
+      background: rgba(0, 0, 0, 0.14);
+      color: #ffffff;
     }
-    .badge.ok { background: #007d59; }
-    .badge.bad { background: var(--crimson); }
+    .badge.ok { background: #007d59; border-color: #ffffff; }
+    .badge.bad { background: var(--crimson-btn); border-color: #ffffff; }
 
+    /* Wizard Steps (AENEAS pill bars) */
     .wizard-steps {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -479,17 +536,17 @@ STUDIO_HTML = r"""<!DOCTYPE html>
     }
     .wizard-step-pill {
       padding: 9px 12px;
-      border-radius: 8px;
-      border: 1px solid rgba(255, 255, 255, 0.55);
-      background: var(--teal-input);
+      border-radius: 7px;
+      border: 1px solid var(--line-strong);
+      background: rgba(255, 255, 255, 0.12);
       font-size: 12.5px;
       font-weight: 800;
-      letter-spacing: 0.35px;
+      letter-spacing: 0.03em;
       text-transform: uppercase;
-      opacity: 0.72;
+      opacity: 0.78;
     }
     .wizard-step-pill.active {
-      background: var(--crimson);
+      background: var(--crimson-btn);
       border-color: #ffffff;
       opacity: 1;
     }
@@ -498,29 +555,33 @@ STUDIO_HTML = r"""<!DOCTYPE html>
       border-color: #ffffff;
       opacity: 1;
     }
+
+    /* Preset Chips (AENEAS .chip) */
     .preset-row {
       display: flex;
       flex-wrap: wrap;
-      gap: 6px;
+      gap: 8px;
       margin-top: 4px;
     }
     .preset-btn {
       padding: 4px 10px;
       border-radius: 6px;
-      border: 1px solid rgba(255, 255, 255, 0.7);
-      background: var(--teal-input);
+      border: 1px solid var(--line-strong);
+      background: transparent;
       color: #ffffff;
       font-size: 12px;
       font-weight: 700;
       cursor: pointer;
     }
-    .preset-btn.active, .preset-btn:hover {
-      background: var(--crimson);
+    .preset-btn:hover { background: rgba(255, 255, 255, 0.16); }
+    .preset-btn.active {
+      background: var(--crimson-btn);
       border-color: #ffffff;
     }
+
     .locked-banner {
-      background: var(--teal-console);
-      border: 1.5px solid #ffffff;
+      background: rgba(0, 0, 0, 0.16);
+      border: 1px solid #ffffff;
       border-radius: 8px;
       padding: 12px 14px;
       display: flex;
@@ -532,9 +593,9 @@ STUDIO_HTML = r"""<!DOCTYPE html>
     }
 
     .diff-item {
-      background: var(--teal-input);
-      border: 1px solid rgba(255, 255, 255, 0.5);
-      border-radius: 8px;
+      background: rgba(0, 0, 0, 0.14);
+      border: 1px solid var(--line);
+      border-radius: 7px;
       padding: 10px 12px;
       font-size: 13px;
       display: flex;
@@ -542,61 +603,66 @@ STUDIO_HTML = r"""<!DOCTYPE html>
       gap: 4px;
     }
     .diff-old { color: #ffd4d8; text-decoration: line-through; }
-    .diff-new { color: #d8ffea; font-weight: 700; }
+    .diff-new { color: #eafff5; font-weight: 700; }
 
+    /* Beat & Item Lists (AENEAS .row-item clean dividers) */
     .beat-list {
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 0;
+      border-top: 1px solid var(--line);
       max-height: 360px;
       overflow-y: auto;
     }
     .beat-row {
-      background: var(--teal-input);
-      border: 1px solid rgba(255, 255, 255, 0.45);
-      border-radius: 8px;
-      padding: 10px 12px;
+      background: transparent;
+      border: 0;
+      border-bottom: 1px solid var(--line);
+      border-radius: 0;
+      padding: 10px 8px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
       cursor: pointer;
+      transition: background 0.12s ease;
     }
+    .beat-row:hover,
     .beat-row.selected {
-      background: var(--teal-console);
-      border: 2px solid #ffffff;
+      background: rgba(255, 255, 255, 0.16);
     }
 
+    /* Category Flip (AENEAS .prov-btn style) */
     .cat-flip {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 6px;
+      gap: 8px;
     }
     .cat-flip.triple {
       grid-template-columns: repeat(3, minmax(0, 1fr));
     }
     .cat-btn {
-      background: var(--teal-input);
+      background: rgba(255, 255, 255, 0.10);
       color: #ffffff;
-      border: 1.5px solid rgba(255, 255, 255, 0.7);
-      border-radius: 7px;
+      border: 2px solid var(--line-strong);
+      border-radius: 8px;
       padding: 9px 10px;
       font-size: 13px;
       font-weight: 800;
-      letter-spacing: 0.5px;
+      letter-spacing: 0.03em;
       text-transform: uppercase;
       cursor: pointer;
-      transition: background 0.12s ease, box-shadow 0.12s ease;
+      transition: background 0.12s ease;
     }
-    .cat-btn:hover { background: var(--teal-console); }
+    .cat-btn:hover { background: rgba(255, 255, 255, 0.18); }
     .cat-btn.active {
-      background: var(--crimson);
+      background: var(--crimson-btn);
       border-color: #ffffff;
-      box-shadow: 0 0 0 1.5px #ffffff inset;
     }
+
     .module-spec-box {
       background: var(--teal-console);
-      border: 1.5px solid rgba(255, 255, 255, 0.7);
+      border: 1px solid var(--line-strong);
       border-radius: 8px;
       padding: 12px 14px;
       font-size: 12.5px;
@@ -605,68 +671,76 @@ STUDIO_HTML = r"""<!DOCTYPE html>
       flex-direction: column;
       gap: 5px;
     }
-    .module-spec-box strong { text-transform: uppercase; letter-spacing: 0.3px; }
+    .module-spec-box strong { text-transform: uppercase; letter-spacing: 0.02em; }
 
-    @media (max-width: 980px) {
-      .shell { grid-template-columns: 1fr; }
-      .hero-titles strong { font-size: 40px; }
+    .footer-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 6px 2px 0;
+      font-size: 12.5px;
+      opacity: 0.88;
+    }
+
+    @media (max-width: 960px) {
+      .page { padding: 12px 14px 28px; }
+      .brand-name { font-size: 26px; }
+      .nav-btn { border-left: 0; padding: 8px 10px; font-size: 13.5px; }
       .grid-2, .grid-3, .grid-4 { grid-template-columns: 1fr; }
     }
   </style>
 </head>
 <body>
-  <div class="shell">
-    <!-- LEFT SIDEBAR -->
-    <aside class="sidebar">
-      <div class="brand-card">
+  <div class="page">
+    <!-- AENEAS TOP BAR ON CRIMSON -->
+    <header class="topbar">
+      <button type="button" class="brand" onclick="switchTab('books')">
         <img src="/brand/logo.png" alt="Tomey General Company, LLC" />
-      </div>
-
-      <nav class="nav-list">
-        <button class="nav-btn active" data-tab="clearance" onclick="switchTab('clearance')">Clearance Gate</button>
-        <button class="nav-btn" data-tab="books" onclick="switchTab('books')">Book Pipeline</button>
-        <button class="nav-btn" data-tab="ledger" onclick="switchTab('ledger')">Rolling Ledger</button>
-        <button class="nav-btn" data-tab="controller" onclick="switchTab('controller')">Controller &amp; Voice</button>
-        <button class="nav-btn" data-tab="style" onclick="switchTab('style')">Style Gates &amp; Guides</button>
-        <button class="nav-btn" data-tab="receipts" onclick="switchTab('receipts')">Receipts &amp; Audit</button>
+        <div>
+          <div class="brand-name">BOOK STUDIO</div>
+          <div class="brand-sub">Tomey General Company, LLC &bull; Local Offline Qwen Book Writer</div>
+        </div>
+      </button>
+      <nav class="topnav">
+        <button type="button" class="nav-btn active" data-tab="clearance" onclick="switchTab('clearance')">Clearance Gate</button>
+        <button type="button" class="nav-btn" data-tab="books" onclick="switchTab('books')">Book Pipeline</button>
+        <button type="button" class="nav-btn" data-tab="ledger" onclick="switchTab('ledger')">Rolling Ledger</button>
+        <button type="button" class="nav-btn" data-tab="controller" onclick="switchTab('controller')">Controller &amp; Voice</button>
+        <button type="button" class="nav-btn" data-tab="style" onclick="switchTab('style')">Style Gates &amp; Guides</button>
+        <button type="button" class="nav-btn" data-tab="receipts" onclick="switchTab('receipts')">Receipts &amp; Audit</button>
       </nav>
+    </header>
 
-      <div class="status-card">
-        <div class="status-title">
-          <span id="sysDot" class="dot"></span>
-          <span>System Status</span>
+    <!-- AENEAS STATUS HERO CARD -->
+    <section class="card status-strip">
+      <div class="status-left">
+        <div class="status-head">
+          <div class="status-title">
+            <span id="sysDot" class="dot"></span>
+            <span>Local Controller Ready</span>
+          </div>
+          <span id="clearanceBadge" class="clearance-pill pending">CLEARANCE: NOT RUN</span>
         </div>
-        <div id="clearanceBadge" class="clearance-pill pending">CLEARANCE: NOT RUN</div>
-        <div id="sysSummary" class="status-kv">Connecting to local Qwen controller...</div>
-        <div class="row">
-          <button id="btnKillSwitch" class="btn danger small" style="flex:1" onclick="togglePause()">Kill Switch (Pause)</button>
-          <button class="btn secondary small" onclick="refreshAll()">Refresh</button>
-        </div>
+        <div id="sysSummary" class="status-kv">Connecting to local Qwen controller on 127.0.0.1...</div>
       </div>
-    </aside>
+      <div class="row">
+        <button type="button" class="btn secondary small" onclick="refreshAll()">Refresh</button>
+        <button type="button" id="btnKillSwitch" class="btn danger small" onclick="togglePause()">Kill Switch (Pause)</button>
+        <img class="seal-inline" src="/brand/seal.png" alt="Official Seal of Quality — Tomey General Company, LLC" />
+      </div>
+    </section>
+
+    <div id="liveBanner" class="live-banner">
+      <span id="liveBannerText">Qwen generating...</span>
+      <span id="liveBannerStats">0 words &middot; 0.0s</span>
+    </div>
+
+    <div id="toast" class="toast"></div>
 
     <!-- MAIN WORKSPACE -->
     <main class="workspace">
-      <header class="hero-header">
-        <div class="hero-left">
-          <div class="separator"></div>
-          <div class="hero-titles">
-            <strong>BOOK STUDIO</strong>
-            <span>Tomey General Company, LLC &middot; Local Qwen Controller Workspace</span>
-          </div>
-        </div>
-        <div class="seal-box">
-          <img src="/brand/seal.png" alt="Official Seal of Quality — Tomey General Company, LLC" />
-        </div>
-      </header>
-
-      <div id="liveBanner" class="live-banner">
-        <span id="liveBannerText">Qwen generating...</span>
-        <span id="liveBannerStats">0 words &middot; 0.0s</span>
-      </div>
-
-      <div id="toast" class="toast"></div>
-
       <!-- TAB 1: 500-1000 WORD RANDOM-TOPIC CLEARANCE GATE -->
       <section id="tab-clearance" class="tab-pane active">
         <div class="panel">
@@ -1350,6 +1424,10 @@ STUDIO_HTML = r"""<!DOCTYPE html>
         </div>
       </section>
     </main>
+    <footer class="footer-bar">
+      <span>Tomey General Company, LLC &bull; 100% Local &amp; Offline (Zero Cloud API Keys)</span>
+      <span>Local Ollama Runtime &middot; SQLite WAL Ledger</span>
+    </footer>
   </div>
 
 <script>
